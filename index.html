@@ -24,9 +24,11 @@
   #stance .sep { width: 1px; background: rgba(255, 255, 255, 0.15); margin: 2px 4px; }
   #stance #hold.on { color: #10151a; background: #ffd23d; border-color: #ffd23d; }
   #stance kbd { opacity: 0.6; font: inherit; margin-right: 5px; }
-  #combat, #fog, #pause { right: 14px; cursor: pointer; color: #ffd9a0; font: inherit; }
+  #combat, #fog, #pause, #tempo { right: 14px; cursor: pointer; color: #ffd9a0; font: inherit; }
   #pause { top: 102px; }
-  #pause.off { color: #9aa7b2; }
+  #pause.off, #tempo.off { color: #9aa7b2; }
+  #tempo { top: 146px; }
+  #tempo:hover { background: rgba(40, 48, 58, 0.9); }
   #pause:hover { background: rgba(40, 48, 58, 0.9); }
   #groups { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; user-select: none; }
   #groups .chip { display: flex; align-items: center; gap: 7px; background: rgba(16, 20, 25, 0.78); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 7px; padding: 5px 8px; cursor: pointer; white-space: nowrap; }
@@ -47,7 +49,9 @@
   #compose div { display: flex; gap: 6px; margin-top: 8px; }
   #compose button { cursor: pointer; padding: 4px 14px; }
   #compose button[data-ok] { background: #8dc4ff; border-color: #8dc4ff; color: #10151a; }
-  #setup { top: 70px; left: 14px; display: flex; gap: 10px; align-items: center; }
+  #setup { top: 70px; left: 14px; display: flex; flex-wrap: wrap; max-width: 470px; gap: 8px 10px; align-items: center; }
+  #setup select { font: inherit; color: #e8ecef; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 5px; padding: 3px 6px; }
+  #setup option { color: #10151a; }
   #setup label { display: flex; gap: 6px; align-items: center; color: #c3ccd4; }
   #setup input { width: 52px; font: inherit; color: #e8ecef; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 5px; padding: 3px 6px; }
   #setup button { font: inherit; cursor: pointer; color: #10151a; background: #8dc4ff; border: 1px solid #8dc4ff; border-radius: 5px; padding: 4px 12px; }
@@ -67,10 +71,11 @@
 <div id="vignette"></div>
 <div id="selbox"></div>
 <div id="title" class="panel"><b>Brøndby Kommune</b><span>hele kommunen · prototype</span></div>
-<div id="setup" class="panel"><label>Egne soldater <input id="nOwn" type="number" min="1" max="300"></label><label>Fjender <input id="nFoe" type="number" min="1" max="300"></label><button id="restart">Start forfra</button></div>
+<div id="setup" class="panel"><label>Egne soldater <input id="nOwn" type="number" min="1" max="500"></label><label>Fjender <input id="nFoe" type="number" min="1" max="500"></label><label>Du starter i <select id="side"><option value="nord">nord</option><option value="syd">syd</option></select></label><label>Fjenden <select id="mode"><option value="angreb">angriber</option><option value="forsvar">forsvarer</option></select></label><button id="restart">Start forfra</button></div>
 <button id="combat" class="panel">Ildkamp: til</button>
 <button id="fog" class="panel">Skjulte fjender: til</button>
 <button id="pause" class="panel off">Pause: fra</button>
+<button id="tempo" class="panel off">Tempo: 1×</button>
 <div id="groups"></div>
 <div id="compose" class="panel"></div>
 <div id="help" class="panel">

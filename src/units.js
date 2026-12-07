@@ -175,37 +175,48 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     const x = r.p[i], z = r.p[i + 1];
     if (map.activeAt(x, z) && !nav.isBlocked(x, z)) verts.push([x, z]);
   }
-  let start = [0, 0], bd = Infinity;
-  for (const v of verts) { const d = Math.hypot(v[0], v[1] - 40); if (d < bd) { bd = d; start = v; } }
+  // Kommunen er aflang fra nord til syd: du starter i den ene ende, fjenden i den anden
+  let zN = Infinity, zS = -Infinity;
+  for (const p of data.boundary) for (let i = 1; i < p.length; i += 2) { if (p[i] < zN) zN = p[i]; if (p[i] > zS) zS = p[i]; }
+  const baseAt = (t) => {
+    const z = zN + (zS - zN) * t;
+    const band = verts.filter((v) => Math.abs(v[1] - z) < 250 && map.inKommune(v[0], v[1]));
+    if (!band.length) return verts[0];
+    const mx = band.reduce((a, v) => a + v[0], 0) / band.length;
+    return band.reduce((a, v) => (Math.hypot(v[0] - mx, v[1] - z) < Math.hypot(a[0] - mx, a[1] - z) ? v : a));
+  };
+  const north = counts.side !== 'syd';
+  const start = baseAt(north ? 0.15 : 0.85), enemyBase = baseAt(north ? 0.85 : 0.15);
+  const attack = counts.mode !== 'forsvar';
   // fjenderne står i grupper á 4; antallet af grupper følger det valgte antal fjender
-  const squads = Math.min(Math.ceil(counts.enemy / 4), 60);
+  const squads = Math.min(Math.ceil(counts.enemy / 4), 125);
   const spots = [];
   for (let i = verts.length - 1; i > 0; i--) { const j = (rand() * (i + 1)) | 0; [verts[i], verts[j]] = [verts[j], verts[i]]; }
-  for (const v of verts) {
-    if (spots.length >= Math.min(3, squads)) break;
-    const d = Math.hypot(v[0] - start[0], v[1] - start[1]);
-    if (d < 210 || d > 400) continue;
-    if (spots.some((s) => Math.hypot(s[0] - v[0], s[1] - v[1]) < 230)) continue;
-    spots.push(v);
-  }
-  // 25 fjendegrupper á 4 = 100 fjender. Afstanden mellem grupperne mindskes, indtil der er plads til alle.
-  for (let gap = 900; spots.length < squads && gap >= 100; gap *= 0.75) for (const v of verts) {
+  // angriber fjenden, samles grupperne omkring deres udgangspunkt; forsvarer den, spredes de over dens halvdel af kommunen
+  const midZ = (start[1] + enemyBase[1]) / 2, sgn = Math.sign(enemyBase[1] - start[1]);
+  const cand = (attack
+    ? verts.filter((v) => Math.hypot(v[0] - enemyBase[0], v[1] - enemyBase[1]) < 700)
+    : verts.filter((v) => (v[1] - midZ) * sgn > 0)).filter((v) => map.inKommune(v[0], v[1]));
+  for (let gap = attack ? 160 : 900; spots.length < squads && gap >= 20; gap *= 0.75) for (const v of cand) {
     if (spots.length >= squads) break;
-    if (Math.hypot(v[0] - start[0], v[1] - start[1]) < 600 || !map.inKommune(v[0], v[1])) continue;
     if (spots.some((s) => Math.hypot(s[0] - v[0], s[1] - v[1]) < gap)) continue;
     spots.push(v);
   }
+  if (!spots.length) spots.push(enemyBase);
+  const enemySquads = [];
   const squad = (team, c, roles, cols, face) => {
+    if (team === 'enemy') enemySquads.push({ members: [], marching: false, goal: null, quietT: -99, side: ((enemySquads.length % 9) - 4) * 35 });
     const rows = Math.ceil(roles.length / cols);
     roles.forEach((role, i) => {
       const col = i % cols, row = (i / cols) | 0;
       const [x, z] = nav.nearestFree(c[0] + (col - (cols - 1) / 2) * 2.6, c[1] + (row - (rows - 1) / 2) * 2.6);
-      makeSoldier(team, x, z, face + (team === 'enemy' ? [-0.8, 0.8, 0, 0][i % 4] : 0), role);
+      const u = makeSoldier(team, x, z, face + (team === 'enemy' ? [-0.8, 0.8, 0, 0][i % 4] : 0), role);
+      if (team === 'enemy') enemySquads[enemySquads.length - 1].members.push(u);
     });
   };
   // dit kompagni: 100 mand, samme fordeling som før (2/3 riffel, 1/6 maskingevær, 1/6 finskytte)
   const playerRoles = Array.from({ length: counts.player }, (_, i) => (i % 6 === 4 ? 'mg' : i % 6 === 5 ? 'sniper' : 'rifle'));
-  squad('player', start, playerRoles, 10, Math.PI);
+  squad('player', start, playerRoles, 10, Math.atan2(enemyBase[0] - start[0], enemyBase[1] - start[1]));
   // fordel fjenderne ligeligt på grupperne (er der ikke plads til alle grupper, bliver de enkelte grupper større)
   spots.forEach((s, i) => {
     const size = Math.floor(counts.enemy / spots.length) + (i < counts.enemy % spots.length ? 1 : 0);
@@ -361,7 +372,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     for (const u of list) if (u.alive && !u.broken) { u.faceTo = u.baseFace = Math.atan2(x - u.x, z - u.z); u.threatT = -99; }
   }
 
-  function order(list, x, z, queue = false) {
+  function order(list, x, z, queue = false, silent = false) {
     list = list.filter((u) => u.alive && !u.broken);
     if (!list.length) return 0;
     // en ordre i kø regnes fra dér, hvor soldaten ender efter sine nuværende ordrer
@@ -389,11 +400,42 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
         if (path) { u.path = path; u.pi = 0; u.queue.length = 0; u.dest = [tx, tz]; moved++; }
       });
     }
-    ping.position.x = x; ping.position.z = z; pingT = 0;
+    if (!silent) { ping.position.x = x; ping.position.z = z; pingT = 0; }
     return moved;
   }
 
+  // Fjendens fremrykning: grupperne marcherer mod din styrke, standser og kæmper ved kontakt
+  // og rykker videre, når der ikke længere er mål i sigte. Én gruppe behandles pr. opdatering.
+  let aiNext = 0;
+  function advanceEnemy() {
+    if (!attack || !enemySquads.length) return;
+    const sq = enemySquads[aiNext++ % enemySquads.length];
+    const m = sq.members.filter((u) => u.alive && !u.broken);
+    if (!m.length) return;
+    if (m.some((u) => u.target)) {
+      sq.quietT = now;
+      if (sq.marching) { for (const u of m) { u.path = null; u.queue.length = 0; } sq.marching = false; }
+      return;
+    }
+    if (now - sq.quietT < 4) return;
+    let px = 0, pz = 0, n = 0;
+    for (const u of units) if (u.alive && u.team === 'player') { px += u.x; pz += u.z; n++; }
+    if (!n) return;
+    px /= n; pz /= n;
+    let cx = 0, cz = 0;
+    for (const u of m) { cx += u.x; cz += u.z; }
+    cx /= m.length; cz /= m.length;
+    // grupperne kommer på bred front: hver gruppe har sin egen plads på tværs af fremrykningsretningen
+    const dx = px - cx, dz = pz - cz, d = Math.hypot(dx, dz) || 1;
+    const k = Math.min(1, d / 300), gx = px - (dz / d) * sq.side * k, gz = pz + (dx / d) * sq.side * k;
+    const moving = m.some((u) => u.path);
+    if (moving && sq.goal && Math.hypot(sq.goal[0] - gx, sq.goal[1] - gz) < 120) return;   // målet har ikke flyttet sig nok til en ny ordre
+    if (!moving && Math.hypot(gx - cx, gz - cz) < 30) { sq.marching = false; return; }
+    if (order(m, gx, gz, false, true)) { sq.marching = true; sq.goal = [gx, gz]; }
+  }
+
   function update(dt, camDist, camX = 0, camZ = 0) {
+    if (dt > 0) advanceEnemy();
     const poseRange = Math.max(200, camDist * 1.3);   // soldater langt uden for billedet animeres ikke
     now += dt;
     // Hvilke fjender kan dine soldater se lige nu? Bygninger spærrer for udsynet.

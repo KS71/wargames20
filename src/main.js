@@ -47,16 +47,19 @@ scene.add(slab);
 
 const nav = buildNav(M, data, world.buildings);
 // Styrkerne vælges i panelet øverst; "Start forfra" genindlæser siden med de valgte tal
-const count = (key, def) => { const v = parseInt(params.get(key) ?? ''); return Number.isFinite(v) ? clamp(v, 1, 300) : def; };
-const counts = { player: count('egne', 100), enemy: count('fjender', 100) };
+const count = (key, def) => { const v = parseInt(params.get(key) ?? ''); return Number.isFinite(v) ? clamp(v, 1, 500) : def; };
+const counts = { player: count('egne', 100), enemy: count('fjender', 100), side: params.get('start') === 'syd' ? 'syd' : 'nord', mode: params.get('fjende') === 'forsvar' ? 'forsvar' : 'angreb' };
 const army = createUnits(scene, nav, data, rand, M, world, counts);
 {
   const el = document.getElementById('setup'), own = document.getElementById('nOwn'), foe = document.getElementById('nFoe');
   own.value = counts.player; foe.value = counts.enemy;
+  const side = document.getElementById('side'), mode = document.getElementById('mode');
+  side.value = counts.side; mode.value = counts.mode;
   const restart = () => {
     const q = new URLSearchParams(location.search);
-    q.set('egne', clamp(parseInt(own.value) || counts.player, 1, 300));
-    q.set('fjender', clamp(parseInt(foe.value) || counts.enemy, 1, 300));
+    q.set('egne', clamp(parseInt(own.value) || counts.player, 1, 500));
+    q.set('fjender', clamp(parseInt(foe.value) || counts.enemy, 1, 500));
+    q.set('start', side.value); q.set('fjende', mode.value);
     location.search = q.toString();
   };
   document.getElementById('restart').addEventListener('click', restart);
@@ -244,6 +247,14 @@ function togglePause() {
   pauseBtn.classList.toggle('off', !paused);
 }
 pauseBtn.addEventListener('click', togglePause);
+// Tempo: der er flere kilometer mellem styrkerne, så marchen kan spoles frem
+let tempo = 1;
+const tempoBtn = document.getElementById('tempo');
+tempoBtn.addEventListener('click', () => {
+  tempo = tempo === 1 ? 2 : tempo === 2 ? 4 : 1;
+  tempoBtn.textContent = 'Tempo: ' + tempo + '×';
+  tempoBtn.classList.toggle('off', tempo === 1);
+});
 
 let left = null, right = null, mid = null, mouse = { x: 0, y: 0 }, lastGroupKey = { n: 0, t: 0 };
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -405,6 +416,7 @@ function frame(now) {
   placeSun();
   updateWorld(6);
   army.update(paused ? 0 : dt, cam.dist, cam.x, cam.z);
+  if (!paused) for (let i = 1; i < tempo; i++) army.update(dt, cam.dist, cam.x, cam.z);
   infoTimer -= dt;
   if (infoTimer <= 0) { infoTimer = 0.5; refreshInfo(); }
   wind.value = now / 1000;
@@ -443,7 +455,7 @@ if (params.has('debug')) {
       shadowMap: !!sun.shadow.map, mapSize: sun.shadow.map ? [sun.shadow.map.width, sun.shadow.map.height] : null,
       sunPos: sun.position.toArray().map(Math.round), target: sun.target.position.toArray().map(Math.round),
       ext: shadowExt, calls: renderer.info.render.calls, tris: renderer.info.render.triangles, world: world.stats(), title: document.title,
-      simMs, state: army.state, broken: army.units.filter((u) => u.broken).length, shocked: army.units.filter((u) => u.alive && u.shock > 0.3).length, ghosts: army.units.filter((u) => u.ghost && u.ghost.visible).length, alive: army.units.filter((u) => u.alive).length, aliveP: players.filter((u) => u.alive).length, pos: players.map((u) => [Math.round(u.x), Math.round(u.z), u.path ? 1 : 0].join('/')).join(' '), firstPlayer: [players[0].x, players[0].z].map(Math.round), start: army.start,
+      simMs, foe: (() => { const f = army.units.filter((u) => u.team === 'enemy' && u.alive); return { alive: f.length, z: Math.round(f.reduce((a, u) => a + u.z, 0) / (f.length || 1)), moving: f.filter((u) => u.path).length, fighting: f.filter((u) => u.target).length }; })(), state: army.state, broken: army.units.filter((u) => u.broken).length, shocked: army.units.filter((u) => u.alive && u.shock > 0.3).length, ghosts: army.units.filter((u) => u.ghost && u.ghost.visible).length, alive: army.units.filter((u) => u.alive).length, aliveP: players.filter((u) => u.alive).length, pos: players.map((u) => [Math.round(u.x), Math.round(u.z), u.path ? 1 : 0].join('/')).join(' '), firstPlayer: [players[0].x, players[0].z].map(Math.round), start: army.start,
     });
     document.body.appendChild(el);
   }, parseFloat(params.get('debug')) || 1000);
