@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Brøndby – prototype</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #171b20; font: 13px/1.45 "Segoe UI", system-ui, sans-serif; color: #e8ecef; }
+  #view, #view canvas { position: absolute; inset: 0; display: block; }
+  #view canvas { cursor: crosshair; }
+  #vignette { position: absolute; inset: 0; pointer-events: none; background: radial-gradient(ellipse at center, rgba(0,0,0,0) 55%, rgba(8,10,14,0.42) 100%); }
+  .panel { position: absolute; background: rgba(16, 20, 25, 0.78); border: 1px solid rgba(255, 255, 255, 0.09); border-radius: 8px; padding: 9px 12px; backdrop-filter: blur(6px); user-select: none; }
+  #title { top: 14px; left: 14px; }
+  #title b { font-size: 15px; letter-spacing: 0.02em; }
+  #title span { display: block; color: #9aa7b2; font-size: 12px; }
+  #help { bottom: 14px; left: 14px; color: #c3ccd4; }
+  #help td { padding: 1px 0; }
+  #help td:first-child { color: #ffffff; padding-right: 14px; white-space: nowrap; }
+  #sel { bottom: 14px; left: 50%; transform: translateX(-50%); font-size: 14px; white-space: nowrap; }
+  #stance { bottom: 62px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; padding: 6px; }
+  #stance button { font: inherit; color: #c3ccd4; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
+  #stance button:hover { background: rgba(255, 255, 255, 0.14); }
+  #stance button.on { color: #10151a; background: #8dc4ff; border-color: #8dc4ff; }
+  #stance .sep { width: 1px; background: rgba(255, 255, 255, 0.15); margin: 2px 4px; }
+  #stance #hold.on { color: #10151a; background: #ffd23d; border-color: #ffd23d; }
+  #stance kbd { opacity: 0.6; font: inherit; margin-right: 5px; }
+  #combat, #fog, #pause { right: 14px; cursor: pointer; color: #ffd9a0; font: inherit; }
+  #pause { top: 102px; }
+  #pause.off { color: #9aa7b2; }
+  #pause:hover { background: rgba(40, 48, 58, 0.9); }
+  #groups { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; user-select: none; }
+  #groups .chip { display: flex; align-items: center; gap: 7px; background: rgba(16, 20, 25, 0.78); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 7px; padding: 5px 8px; cursor: pointer; white-space: nowrap; }
+  #groups .chip:hover { background: rgba(40, 48, 58, 0.9); }
+  #groups .chip.on { border-color: #8dc4ff; box-shadow: 0 0 0 1px #8dc4ff inset; }
+  #groups .chip.fled b { background: #ff4d8d; }
+  #groups .chip b { background: #8dc4ff; color: #10151a; border-radius: 4px; padding: 0 6px; }
+  #groups .chip i { font-style: normal; color: #9aa7b2; padding: 0 3px; border-radius: 4px; }
+  #groups .chip i:hover { color: #ffffff; background: rgba(255, 255, 255, 0.16); }
+  #groups .chip.new { color: #c3ccd4; }
+  #compose { display: none; top: 56px; left: 50%; transform: translateX(-50%); user-select: none; }
+  #compose b { font-size: 14px; }
+  #compose .src { display: block; margin: 5px 0 8px; width: 100%; }
+  #compose label { display: grid; grid-template-columns: 96px 60px auto; gap: 8px; align-items: center; margin: 4px 0; }
+  #compose em { font-style: normal; color: #9aa7b2; }
+  #compose input, #compose select, #compose button { font: inherit; color: #e8ecef; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 5px; padding: 3px 6px; }
+  #compose option { color: #10151a; }
+  #compose div { display: flex; gap: 6px; margin-top: 8px; }
+  #compose button { cursor: pointer; padding: 4px 14px; }
+  #compose button[data-ok] { background: #8dc4ff; border-color: #8dc4ff; color: #10151a; }
+  #combat { top: 14px; }
+  #fog { top: 58px; }
+  #combat.off, #fog.off { color: #9aa7b2; }
+  #combat:hover, #fog:hover { background: rgba(40, 48, 58, 0.9); }
+  #osm { position: absolute; right: 8px; bottom: 6px; font-size: 11px; color: #8d99a4; }
+  #osm a { color: inherit; }
+  #selbox { position: absolute; display: none; border: 1px solid #bfe3ff; background: rgba(120, 190, 255, 0.14); pointer-events: none; }
+  #loading { position: absolute; inset: 0; display: grid; place-items: center; background: #171b20; font-size: 16px; color: #9aa7b2; }
+</style>
+</head>
+<body>
+<div id="view"></div>
+<div id="vignette"></div>
+<div id="selbox"></div>
+<div id="title" class="panel"><b>Brøndby Kommune</b><span>hele kommunen · prototype</span></div>
+<button id="combat" class="panel">Ildkamp: til</button>
+<button id="fog" class="panel">Skjulte fjender: til</button>
+<button id="pause" class="panel off">Pause: fra</button>
+<div id="groups"></div>
+<div id="compose" class="panel"></div>
+<div id="help" class="panel">
+  <table>
+    <tr><td>Venstreklik / træk</td><td>Vælg soldater</td></tr>
+    <tr><td>Højreklik</td><td>Flyt de valgte (Shift: læg i kø)</td></tr>
+    <tr><td>F</td><td>Vend front mod musen</td></tr>
+    <tr><td>1–9</td><td>Vælg gruppe (to tryk: hop derhen)</td></tr>
+    <tr><td>Alt+tal · Shift+tal</td><td>Lav gruppe · læg til gruppe</td></tr>
+    <tr><td>Musehjul</td><td>Zoom ind og ud</td></tr>
+    <tr><td>Højre-træk · WASD</td><td>Flyt kortet</td></tr>
+    <tr><td>Q / E · midterknap</td><td>Drej kortet</td></tr>
+    <tr><td>Z / X / C</td><td>Stå · knæl · lig ned</td></tr>
+    <tr><td>H · P</td><td>Hold ild (baghold) · pause</td></tr>
+    <tr><td>Ctrl+A · Mellemrum</td><td>Vælg alle · hop til soldater</td></tr>
+  </table>
+</div>
+<div id="stance" class="panel"><button><kbd>Z</kbd>Stå</button><button><kbd>X</kbd>Knæl</button><button><kbd>C</kbd>Lig ned</button><span class="sep"></span><button id="hold"><kbd>H</kbd>Hold ild</button></div>
+<div id="sel" class="panel"></div>
+<div id="osm">Kortdata © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>-bidragydere</div>
+<div id="loading">Bygger Brøndby …</div>
+<script>
+  // Vis fejl på skærmen i stedet for at blive hængende på "Bygger …"
+  window.addEventListener('error', function (e) {
+    var el = document.getElementById('loading');
+    if (el) el.innerHTML = '<div style="max-width:560px;text-align:center;line-height:1.6">Noget gik galt under indlæsningen:<br><code style="color:#ffb4a8">' + String(e.message || e.error).replace(/</g, '&lt;') + '</code><br>Prøv Ctrl+F5.</div>';
+  });
+  // Hent altid de nyeste filer, så browseren ikke blander gammel kode med nye kortdata
+  var v = Date.now();
+  ['data/map-data.js', 'data/soldier-model.js', 'game.js'].forEach(function (src) { document.write('<scr' + 'ipt src="' + src + '?v=' + v + '"></scr' + 'ipt>'); });
+</script>
+</body>
+</html>

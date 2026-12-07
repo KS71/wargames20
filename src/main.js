@@ -1,0 +1,433 @@
+import * as THREE from 'three';
+import { rng, clamp, lerp, smoothstep, initMap } from './util.js';
+import { createWorld } from './world.js';
+import { buildNav } from './nav.js';
+import { createUnits, STANCES, ROLES } from './units.js';
+import { loadSoldier } from './soldier.js';
+import { wind } from './scenery.js';
+
+const data = window.MAP_DATA;
+const M = initMap(data);   // kortets ramme og flisegitter (vender også y mod nord til z mod syd)
+
+const params = new URLSearchParams(location.search);
+const rand = rng(20261206);
+
+// ---------- Renderer og scene ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+document.getElementById('view').appendChild(renderer.domElement);
+const canvas = renderer.domElement;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#171b20');
+const camera = new THREE.PerspectiveCamera(30, window.innerWidth / window.innerHeight, 4, 40000);
+
+scene.add(new THREE.HemisphereLight('#cfe0ff', '#6f6a58', 1.05));
+const sun = new THREE.DirectionalLight('#ffeacc', 3.6);
+const SUN_DIR = new THREE.Vector3(-0.62, 0.6, 0.5).normalize();
+sun.castShadow = true;
+const SM = parseInt(params.get('sm') ?? '2048');
+sun.shadow.mapSize.set(SM, SM);
+if (params.has("st")) renderer.shadowMap.type = [THREE.BasicShadowMap, THREE.PCFShadowMap, THREE.PCFSoftShadowMap, THREE.VSMShadowMap][+params.get("st")];
+sun.shadow.bias = parseFloat(params.get('sb') ?? '-0.00012');
+sun.shadow.normalBias = 0.12;
+sun.shadow.radius = 2.5;
+scene.add(sun, sun.target);
+
+// ---------- Verden ----------
+const world = createWorld(scene, data, M, renderer, rand);
+const slab = new THREE.Mesh(new THREE.BoxGeometry(M.w, 60, M.h), new THREE.MeshStandardMaterial({ color: '#2b2622', roughness: 1 }));
+slab.position.set(M.cx, -30.6, M.cz);
+scene.add(slab);
+
+const nav = buildNav(M, data, world.buildings);
+const army = createUnits(scene, nav, data, rand, M, world);
+const players = army.units.filter((u) => u.team === 'player');
+const stats = { buildings: world.buildings.length, ...nav.stats() };
+
+// ---------- Kamera ----------
+const cam = {
+  x: army.start[0], z: army.start[1],
+  dist: parseFloat(params.get('zoom') ?? '260'), want: 0,
+  yaw: parseFloat(params.get('yaw') ?? '0'), wantYaw: 0,
+};
+if (params.has('x')) cam.x = parseFloat(params.get('x'));
+if (params.has('z')) cam.z = parseFloat(params.get('z'));
+cam.want = cam.dist; cam.wantYaw = cam.yaw;
+const MIN_DIST = 38, MAX_DIST = Math.max(M.w, M.h) * 1.9;
+const clampX = (x) => clamp(x, M.x0, M.x1), clampZ = (z) => clamp(z, M.z0, M.z1);
+
+function placeCamera() {
+  const el = lerp(47, 70, smoothstep(60, 1000, cam.dist)) * (Math.PI / 180);
+  const h = Math.cos(el) * cam.dist;
+  camera.position.set(cam.x + Math.sin(cam.yaw) * h, Math.sin(el) * cam.dist, cam.z + Math.cos(cam.yaw) * h);
+  camera.lookAt(cam.x, 0, cam.z);
+  const near = Math.max(4, cam.dist * 0.08);
+  if (Math.abs(camera.near - near) > near * 0.2) { camera.near = near; camera.updateProjectionMatrix(); }
+  camera.updateMatrixWorld();
+}
+
+const sRight = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), SUN_DIR).normalize();
+const sUp = new THREE.Vector3().crossVectors(SUN_DIR, sRight).normalize();
+const tmp = new THREE.Vector3();
+let shadowExt = 0;
+function placeSun() {
+  sun.castShadow = cam.dist < 2800;
+  const want = clamp(cam.dist * 0.8, 60, 760);
+  const ext = 60 * Math.pow(1.3, Math.ceil(Math.log(want / 60) / Math.log(1.3)));
+  const sc = sun.shadow.camera;
+  if (ext !== shadowExt) {
+    shadowExt = ext;
+    sc.left = -ext; sc.right = ext; sc.top = ext; sc.bottom = -ext;
+    sc.near = 10; sc.far = 3200;
+    sc.updateProjectionMatrix();
+  }
+  // lås skyggekortet til hele texels, så skyggerne ikke flimrer når kameraet flyttes
+  const texel = (ext * 2) / sun.shadow.mapSize.x;
+  tmp.set(cam.x, 0, cam.z);
+  const a = Math.round(tmp.dot(sRight) / texel) * texel, b = Math.round(tmp.dot(sUp) / texel) * texel, c = tmp.dot(SUN_DIR);
+  sun.target.position.set(0, 0, 0).addScaledVector(sRight, a).addScaledVector(sUp, b).addScaledVector(SUN_DIR, c);
+  sun.position.copy(sun.target.position).addScaledVector(SUN_DIR, 1500);
+}
+
+const ray = new THREE.Raycaster(), plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), ndc = new THREE.Vector2();
+function groundAt(px, py) {
+  ndc.set((px / window.innerWidth) * 2 - 1, -(py / window.innerHeight) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  const p = new THREE.Vector3();
+  return ray.ray.intersectPlane(plane, p) ? p : null;
+}
+function screenOf(u) {
+  tmp.set(u.x, 1.2, u.z).project(camera);
+  return [(tmp.x + 1) * 0.5 * window.innerWidth, (1 - tmp.y) * 0.5 * window.innerHeight, tmp.z < 1];
+}
+
+// ---------- Styring ----------
+const boxEl = document.getElementById('selbox'), infoEl = document.getElementById('sel');
+const selected = () => players.filter((u) => u.selected);
+const stanceBtns = [...document.querySelectorAll('#stance button:not(#hold)')];
+function setStance(i) { army.setStance(selected(), i); refreshInfo(); }
+stanceBtns.forEach((b, i) => b.addEventListener('click', () => setStance(i)));
+const holdBtn = document.getElementById('hold');
+function toggleHold() { const sel = selected(); army.setHold(sel, !(sel.length && sel.every((u) => u.hold))); refreshInfo(); }
+holdBtn.addEventListener('click', toggleHold);
+function refreshInfo() {
+  const n = selected().length, alive = players.filter((u) => u.alive).length;
+  const sel = selected();
+  const same = n && sel.every((u) => u.stance === sel[0].stance) ? ` (${STANCES[sel[0].stance]})` : '';
+  const roles = Object.keys(ROLES).map((r) => [sel.filter((u) => u.role === r).length, ROLES[r].name]).filter(([c]) => c).map(([c, name]) => `${c} ${name}`).join(', ');
+  const pinned = sel.filter((u) => u.supp >= 0.65 && !u.broken).length;
+  const fled = sel.filter((u) => u.broken).length;
+  const allHold = n > 0 && sel.every((u) => u.hold);
+  infoEl.textContent = n ? `${roles}${same}${allHold ? ' · holder ilden' : ''}${pinned ? ` · ${pinned} nedkæmpet` : ''}${fled ? ` · ${fled} på flugt` : ''} – højreklik for at flytte` : `${alive} soldater – klik eller træk en ramme for at vælge`;
+  holdBtn.classList.toggle('on', allHold);
+  stanceBtns.forEach((b, i) => b.classList.toggle('on', n > 0 && sel.every((u) => u.stance === i)));
+  refreshGroups();
+}
+function selectOnly(list, additive) {
+  if (!additive) for (const u of players) army.setSelected(u, false);
+  for (const u of list) army.setSelected(u, true);
+  refreshInfo();
+}
+
+// ---------- Grupper på tasterne 1-9 ----------
+const groupsEl = document.getElementById('groups'), composeEl = document.getElementById('compose');
+const SHORT = { rifle: 'R', mg: 'M', sniper: 'F' };
+const members = (n) => players.filter((u) => u.alive && u.group === n);
+let groupsKey = '';
+function refreshGroups() {
+  const sel = selected();
+  const rows = [];
+  for (let n = 1; n <= 9; n++) {
+    const m = members(n);
+    if (!m.length) continue;
+    const comp = Object.keys(ROLES).map((r) => [m.filter((u) => u.role === r).length, SHORT[r]]).filter(([c]) => c).map(([c, s]) => c + s).join(' ');
+    const on = sel.length === m.length && m.every((u) => u.selected);
+    const fled = m.filter((u) => u.broken).length;
+    rows.push([n, comp, on, fled]);
+  }
+  const key = JSON.stringify(rows) + (sel.length > 0);
+  if (key === groupsKey) return;
+  groupsKey = key;
+  groupsEl.innerHTML = rows.map(([n, comp, on, fled]) =>
+    `<span class="chip${on ? ' on' : ''}${fled ? ' fled' : ''}" data-n="${n}"><b>${n}</b><span>${comp}</span>` +
+    `<i data-add="${n}" title="Læg de valgte soldater i gruppe ${n}">+</i><i data-del="${n}" title="Opløs gruppe ${n}">×</i></span>`).join('') +
+    `<span class="chip new" id="newgroup" title="Sammensæt en gruppe">+ Ny gruppe</span>`;
+}
+function selectGroup(n, additive) { const m = members(n); if (m.length) selectOnly(m, additive); return m; }
+function jumpTo(list) {
+  if (!list.length) return;
+  cam.x = clampX(list.reduce((s, u) => s + u.x, 0) / list.length);
+  cam.z = clampZ(list.reduce((s, u) => s + u.z, 0) / list.length);
+}
+function makeGroup(n, list, add) {
+  if (!add) army.setGroup(players.filter((u) => u.group === n), 0);
+  army.setGroup(list, n);
+  refreshInfo();
+}
+const freeKey = () => { for (let n = 1; n <= 9; n++) if (!members(n).length) return n; return 9; };
+groupsEl.addEventListener('click', (e) => {
+  const t = e.target;
+  if (t.dataset.add) return makeGroup(+t.dataset.add, selected(), true);
+  if (t.dataset.del) { army.setGroup(players.filter((u) => u.group === +t.dataset.del), 0); return refreshInfo(); }
+  if (t.closest('#newgroup')) return openCompose();
+  const chip = t.closest('.chip');
+  if (chip) selectGroup(+chip.dataset.n, e.shiftKey);
+});
+groupsEl.addEventListener('dblclick', (e) => { const chip = e.target.closest('.chip[data-n]'); if (chip) jumpTo(members(+chip.dataset.n)); });
+
+// Sammensæt en gruppe: vælg antal af hver slags. Der tages fra de valgte soldater,
+// eller fra dem uden gruppe, hvis ingen er valgt. De nærmeste midten af skærmen tages først.
+let pool = [];
+function openCompose(src) {
+  const free = players.filter((u) => u.alive && !u.group && !u.broken);
+  const sel = selected().filter((u) => !u.broken);
+  // som udgangspunkt tages der fra soldater uden gruppe; de valgte bruges kun, hvis de selv er uden gruppe
+  src ??= sel.length && sel.every((u) => !u.group) ? 'sel' : 'free';
+  if (src === 'sel' && !sel.length) src = 'free';
+  pool = src === 'sel' ? sel : free;
+  pool.sort((a, b) => Math.hypot(a.x - cam.x, a.z - cam.z) - Math.hypot(b.x - cam.x, b.z - cam.z));
+  const n = freeKey();
+  composeEl.innerHTML = `<b>Ny gruppe</b><select class="src" data-src>` +
+    `<option value="free"${src === 'free' ? ' selected' : ''}>fra soldater uden gruppe (${free.length})</option>` +
+    (sel.length ? `<option value="sel"${src === 'sel' ? ' selected' : ''}>fra de valgte soldater (${sel.length})</option>` : '') + `</select>` +
+    Object.keys(ROLES).map((r) => { const max = pool.filter((u) => u.role === r).length; return `<label>${ROLES[r].name}<input type="number" data-role="${r}" min="0" max="${max}" value="0"><em>af ${max}</em></label>`; }).join('') +
+    `<label>tast<select data-key>${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((k) => `<option${k === n ? ' selected' : ''}>${k}</option>`).join('')}</select><em></em></label>` +
+    `<div><button data-ok>Opret</button><button data-cancel>Luk</button></div>`;
+  composeEl.style.display = 'block';
+  composeEl.querySelector('input').select();
+}
+composeEl.addEventListener('change', (e) => { if (e.target.dataset.src !== undefined) openCompose(e.target.value); });
+composeEl.addEventListener('click', (e) => {
+  if (e.target.dataset.cancel !== undefined) composeEl.style.display = 'none';
+  if (e.target.dataset.ok === undefined) return;
+  const list = [];
+  for (const inp of composeEl.querySelectorAll('input')) {
+    const want = clamp(parseInt(inp.value) || 0, 0, +inp.max);
+    list.push(...pool.filter((u) => u.alive && u.role === inp.dataset.role).slice(0, want));
+  }
+  composeEl.style.display = 'none';
+  if (!list.length) return;
+  makeGroup(+composeEl.querySelector('[data-key]').value, list, false);
+  selectOnly(list, false);
+});
+composeEl.addEventListener('keydown', (e) => { if (e.code === 'Enter') composeEl.querySelector('[data-ok]').click(); if (e.code === 'Escape') composeEl.style.display = 'none'; e.stopPropagation(); });
+composeEl.addEventListener('keyup', (e) => e.stopPropagation());
+
+let paused = false;
+const pauseBtn = document.getElementById('pause');
+function togglePause() {
+  paused = !paused;
+  pauseBtn.textContent = paused ? 'Pause – giv ordrer i ro' : 'Pause: fra';
+  pauseBtn.classList.toggle('off', !paused);
+}
+pauseBtn.addEventListener('click', togglePause);
+
+let left = null, right = null, mid = null, mouse = { x: 0, y: 0 }, lastGroupKey = { n: 0, t: 0 };
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+canvas.addEventListener('pointerdown', (e) => {
+  canvas.setPointerCapture(e.pointerId);
+  if (e.button === 0) left = { x: e.clientX, y: e.clientY, drag: false };
+  else if (e.button === 2) right = { x: e.clientX, y: e.clientY, drag: false, anchor: groundAt(e.clientX, e.clientY) };
+  else if (e.button === 1) { mid = { x: e.clientX, yaw: cam.wantYaw }; e.preventDefault(); }
+});
+canvas.addEventListener('pointermove', (e) => {
+  mouse.x = e.clientX; mouse.y = e.clientY;
+  if (left) {
+    if (Math.hypot(e.clientX - left.x, e.clientY - left.y) > 5) left.drag = true;
+    if (left.drag) {
+      const x0 = Math.min(left.x, e.clientX), y0 = Math.min(left.y, e.clientY);
+      Object.assign(boxEl.style, { display: 'block', left: x0 + 'px', top: y0 + 'px', width: Math.abs(e.clientX - left.x) + 'px', height: Math.abs(e.clientY - left.y) + 'px' });
+    }
+  }
+  if (right) {
+    if (Math.hypot(e.clientX - right.x, e.clientY - right.y) > 5) right.drag = true;
+    if (right.drag && right.anchor) {
+      const p = groundAt(e.clientX, e.clientY);
+      if (p) {
+        cam.x = clampX(cam.x + right.anchor.x - p.x);
+        cam.z = clampZ(cam.z + right.anchor.z - p.z);
+        placeCamera();
+      }
+    }
+  }
+  if (mid) cam.wantYaw = mid.yaw - (e.clientX - mid.x) * 0.006;
+});
+canvas.addEventListener('pointerup', (e) => {
+  if (e.button === 0 && left) {
+    if (left.drag) {
+      const x0 = Math.min(left.x, e.clientX), x1 = Math.max(left.x, e.clientX), y0 = Math.min(left.y, e.clientY), y1 = Math.max(left.y, e.clientY);
+      selectOnly(players.filter((u) => { if (!u.alive) return false; const [sx, sy, ok] = screenOf(u); return ok && sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1; }), e.shiftKey);
+    } else {
+      let best = null, bd = 26;
+      for (const u of players) {
+        if (!u.alive) continue;
+        const [sx, sy] = screenOf(u);
+        const d = Math.hypot(sx - e.clientX, sy - e.clientY);
+        if (d < bd) { bd = d; best = u; }
+      }
+      selectOnly(best ? [best] : [], e.shiftKey);
+    }
+    boxEl.style.display = 'none';
+    left = null;
+  } else if (e.button === 2 && right) {
+    if (!right.drag) {
+      const p = groundAt(e.clientX, e.clientY);
+      if (p && M.activeAt(p.x, p.z)) army.order(selected(), p.x, p.z, e.shiftKey);     // shift: læg rutepunktet i kø
+    }
+    right = null;
+  } else if (e.button === 1) mid = null;
+});
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const f = Math.pow(1.0016, e.deltaY);
+  const before = cam.want;
+  cam.want = clamp(cam.want * f, MIN_DIST, MAX_DIST);
+  const k = 1 - cam.want / before;
+  const p = groundAt(e.clientX, e.clientY);
+  if (p && k > 0) { cam.x = clampX(cam.x + (p.x - cam.x) * k); cam.z = clampZ(cam.z + (p.z - cam.z) * k); }
+}, { passive: false });
+
+const keys = new Set();
+window.addEventListener('keydown', (e) => {
+  keys.add(e.code);
+  if (e.code === 'AltLeft') e.preventDefault();     // ellers tager browserens menu fokus
+  if (e.code === 'Escape') selectOnly([], false);
+  const st = { KeyZ: 0, KeyX: 1, KeyC: 2 }[e.code];
+  if (st !== undefined && !e.ctrlKey) setStance(st);
+  if (e.code === 'KeyH') toggleHold();
+  if (e.code === 'KeyP') togglePause();
+  if (e.code === 'KeyF') { const p = groundAt(mouse.x, mouse.y); if (p) army.face(selected(), p.x, p.z); }
+  // grupper: tal vælger (to tryk hopper derhen), Alt+tal laver gruppen af de valgte, Shift+tal lægger de valgte til
+  const g = /^(Digit|Numpad)([1-9])$/.exec(e.code);
+  if (g) {
+    const n = +g[2];
+    e.preventDefault();
+    if (e.altKey || e.ctrlKey) makeGroup(n, selected(), false);
+    else if (e.shiftKey) makeGroup(n, selected(), true);
+    else {
+      const m = selectGroup(n, false), t = performance.now();
+      if (lastGroupKey.n === n && t - lastGroupKey.t < 400) jumpTo(m);
+      lastGroupKey = { n, t };
+    }
+  }
+  if (e.code === 'KeyA' && e.ctrlKey) { e.preventDefault(); selectOnly(players.filter((u) => u.alive), false); }
+  if (e.code === 'Space') { e.preventDefault(); const s = selected()[0] ?? players.find((u) => u.alive); if (s) { cam.x = s.x; cam.z = s.z; } }
+});
+window.addEventListener('keyup', (e) => keys.delete(e.code));
+window.addEventListener('blur', () => keys.clear());
+window.addEventListener('resize', () => {
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+});
+const fogBtn = document.getElementById('fog');
+fogBtn.addEventListener('click', () => {
+  army.state.fog = !army.state.fog;
+  fogBtn.textContent = 'Skjulte fjender: ' + (army.state.fog ? 'til' : 'fra');
+  fogBtn.classList.toggle('off', !army.state.fog);
+});
+const combatBtn = document.getElementById('combat');
+combatBtn.addEventListener('click', () => {
+  army.state.combat = !army.state.combat;
+  combatBtn.textContent = 'Ildkamp: ' + (army.state.combat ? 'til' : 'fra');
+  combatBtn.classList.toggle('off', !army.state.combat);
+});
+
+// ---------- Løkke ----------
+// Hvad kan kameraet se af jorden? Det afgør hvilke fliser der skal bygges.
+const view = { x0: 0, z0: 0, x1: 0, z1: 0, cx: 0, cz: 0, dist: 0 };
+function updateWorld(budgetMs) {
+  view.x0 = view.z0 = Infinity; view.x1 = view.z1 = -Infinity;
+  const reach = cam.dist * 3;
+  for (const [sx, sy] of [[0, 0], [1, 0], [0, 1], [1, 1], [0.5, 0], [0.5, 1]]) {
+    let p = groundAt(sx * window.innerWidth, sy * window.innerHeight);
+    if (!p || Math.hypot(p.x - cam.x, p.z - cam.z) > reach) {
+      // strålen rammer ikke jorden inden for rimelig afstand: brug et punkt i den retning
+      const q = p ?? new THREE.Vector3(cam.x, 0, cam.z - reach);
+      const dx = q.x - cam.x, dz = q.z - cam.z, l = Math.hypot(dx, dz) || 1;
+      p = new THREE.Vector3(cam.x + (dx / l) * reach, 0, cam.z + (dz / l) * reach);
+    }
+    view.x0 = Math.min(view.x0, p.x); view.x1 = Math.max(view.x1, p.x);
+    view.z0 = Math.min(view.z0, p.z); view.z1 = Math.max(view.z1, p.z);
+  }
+  view.cx = cam.x; view.cz = cam.z; view.dist = cam.dist;
+  return world.update(view, budgetMs);
+}
+
+let last = performance.now(), infoTimer = 0;
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+
+  const pan = cam.dist * 0.9 * dt;
+  let fx = 0, fz = 0;
+  if (!keys.has('ControlLeft') && !keys.has('ControlRight')) {
+    if (keys.has('KeyW') || keys.has('ArrowUp')) fz -= 1;
+    if (keys.has('KeyS') || keys.has('ArrowDown')) fz += 1;
+    if (keys.has('KeyA') || keys.has('ArrowLeft')) fx -= 1;
+    if (keys.has('KeyD') || keys.has('ArrowRight')) fx += 1;
+  }
+  if (fx || fz) {
+    const c = Math.cos(cam.yaw), s = Math.sin(cam.yaw);
+    cam.x = clampX(cam.x + (fx * c + fz * s) * pan);
+    cam.z = clampZ(cam.z + (-fx * s + fz * c) * pan);
+  }
+  if (keys.has('KeyQ')) cam.wantYaw += dt * 1.4;
+  if (keys.has('KeyE')) cam.wantYaw -= dt * 1.4;
+  const k = 1 - Math.exp(-dt * 12);
+  cam.dist += (cam.want - cam.dist) * k;
+  cam.yaw += (cam.wantYaw - cam.yaw) * k;
+
+  placeCamera();
+  placeSun();
+  updateWorld(6);
+  army.update(paused ? 0 : dt, cam.dist, cam.x, cam.z);
+  infoTimer -= dt;
+  if (infoTimer <= 0) { infoTimer = 0.5; refreshInfo(); }
+  wind.value = now / 1000;
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+placeCamera();
+refreshInfo();
+for (let i = 0; i < 12 && updateWorld(120) > 0; i++);   // byg fliserne omkring startstedet før første billede
+loadSoldier()
+  .then((makeRig) => army.setModel(makeRig))
+  .catch((e) => console.error('Soldatmodellen kunne ikke indlæses', e))
+  .finally(() => { document.getElementById('loading').remove(); requestAnimationFrame(frame); });
+
+// Til test: ?auto=1 vælger alle og sender dem af sted
+window.__game = { army, nav, cam, stats, players, world, M };
+if (params.has('auto')) {
+  setTimeout(() => {
+    selectOnly(players, false);
+    const moved = army.order(players, army.start[0] + parseFloat(params.get('dx') ?? '90'), army.start[1] + parseFloat(params.get('dz') ?? '-60'));
+    document.title = `moved=${moved} stats=${JSON.stringify(stats)} units=${army.units.length}`;
+  }, 300);
+}
+if (params.has('debug')) {
+  setTimeout(() => {
+    const sim = parseInt(params.get('sim') ?? '0');
+    const t0 = performance.now();
+    for (let i = 0; i < sim; i++) army.update(0.05, 300);
+    const simMs = Math.round(performance.now() - t0);
+    const gl = renderer.getContext();
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const el = document.createElement('pre');
+    el.id = 'debug';
+    el.textContent = JSON.stringify({
+      gpu: ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : '?',
+      shadowMap: !!sun.shadow.map, mapSize: sun.shadow.map ? [sun.shadow.map.width, sun.shadow.map.height] : null,
+      sunPos: sun.position.toArray().map(Math.round), target: sun.target.position.toArray().map(Math.round),
+      ext: shadowExt, calls: renderer.info.render.calls, tris: renderer.info.render.triangles, world: world.stats(), title: document.title,
+      simMs, state: army.state, broken: army.units.filter((u) => u.broken).length, shocked: army.units.filter((u) => u.alive && u.shock > 0.3).length, ghosts: army.units.filter((u) => u.ghost && u.ghost.visible).length, alive: army.units.filter((u) => u.alive).length, aliveP: players.filter((u) => u.alive).length, pos: players.map((u) => [Math.round(u.x), Math.round(u.z), u.path ? 1 : 0].join('/')).join(' '), firstPlayer: [players[0].x, players[0].z].map(Math.round), start: army.start,
+    });
+    document.body.appendChild(el);
+  }, parseFloat(params.get('debug')) || 1000);
+}

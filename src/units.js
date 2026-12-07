@@ -1,0 +1,693 @@
+// Soldater: modeller, bevægelse, formationer, simpel ildkamp og effekter.
+import * as THREE from 'three';
+import { clamp, smoothstep } from './util.js';
+import { PALETTES, poseRig } from './soldier.js';
+
+const SCALE = 1.5;
+// Roller. acc = træfchance pr. skud, supp = hvor meget ét skud trykker målet ned (0..1),
+// stealth/loud = hvor let soldaten opdages i ro / når han skyder, setup = sekunder i ro før der kan skydes.
+export const ROLES = {
+  rifle:  { name: 'riffel',     range: 130, sight: 300, acc: 0.15, dmg: 1, burst: [1, 3],  rate: 0.11,  gap: [0.6, 1.6], supp: 0.07, suppR: 4, moveFire: true,  setup: 0,   speed: 4.4, stealth: 1,   loud: 1 },
+  mg:     { name: 'maskingevær', range: 190, sight: 300, acc: 0.06, dmg: 1, burst: [6, 12], rate: 0.085, gap: [0.7, 1.4], supp: 0.1,  suppR: 7, moveFire: false, setup: 1.4, speed: 3.5, stealth: 1,   loud: 1.3 },
+  sniper: { name: 'finskytte',  range: 330, sight: 450, acc: 0.55, dmg: 3, burst: [1, 1],  rate: 1,     gap: [2.8, 4.2], supp: 0.35, suppR: 3, moveFire: false, setup: 1.8, speed: 4.1, stealth: 0.7, loud: 0.75 },
+};
+const PINNED = 0.65;        // over dette niveau er soldaten nedkæmpet: han kaster sig ned og kan knap skyde igen
+const COVER_MUL = [1, 0.6, 0.4];   // ingen dækning, hæk (skjul), hård dækning (bil, hushjørne)
+const CONCEAL = [0.8, 0.45, 0.22]; // hvor langt væk en stillestående soldat opdages, som andel af fjendens synsvidde
+const HOLD_RANGE = 18;      // med "hold ild" skydes der kun, hvis fjenden kommer helt tæt på eller selv åbner ild
+// Synsfelt: fuldt udsyn ±60° fremad, halvt til siderne, næsten intet bagud
+const FOV_FRONT = 1.05, FOV_SIDE = 1.9;
+const FOV_MUL = [1, 0.45, 0.15];
+const HEAR = 160;           // så langt væk hører fjenden skud og vender sig mod lyden
+const HEAR_PLAYER = 450;    // så langt væk hører dine soldater skud fra fjender, de ikke kan se
+const GHOST_LIFE = 45;      // sekunder et "sidst set her"-mærke bliver stående
+// Moral: chok bygges op af beskydning (mest fra siden, bagfra og fra to sider), træffere og faldne kammerater.
+const SHOCK_FIRE = 0.15, SHOCK_HIT = 0.2, SHOCK_DEATH = 0.3, DEATH_R = 14, CROSS = 1.2;
+const SURPRISE = 3;         // sekunder et overrasket mål er lammet: let at ramme og ude af stand til at svare igen
+// Stillinger: 0 = stå, 1 = knæl, 2 = lig. Lavere stilling er sværere at ramme og giver roligere sigte.
+export const STANCES = ['står', 'knæler', 'ligger'];
+const COVER = [1, 0.6, 0.4];
+const HP = 3;               // tre riffelskud, eller ét fra en finskytte
+const STEADY = [1, 1.2, 1.35];
+const CRAWL_SPEED = 1.3;
+const MUZZLE = [[1.43, 1.25], [1.0, 1.25], [0.3, 1.9]];   // [højde, afstand frem] pr. stilling (modelmål)
+const BODY_Y = [1.2, 0.8, 0.25];
+const TEAMS = { player: { accent: PALETTES.player.Accent }, enemy: { accent: PALETTES.enemy.Accent } };
+
+function markerTexture(color, selected, role = 'rifle', group = 0) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const x = c.getContext('2d');
+  if (selected) { x.fillStyle = 'rgba(255,255,255,0.35)'; x.beginPath(); x.arc(32, 32, 31, 0, 7); x.fill(); }
+  x.fillStyle = selected ? '#ffffff' : 'rgba(10,14,18,0.85)';
+  x.beginPath(); x.arc(32, 32, 24, 0, 7); x.fill();
+  x.fillStyle = color;
+  x.beginPath(); x.arc(32, 32, 19, 0, 7); x.fill();
+  x.strokeStyle = 'rgba(255,255,255,0.95)'; x.lineWidth = 5; x.lineCap = 'round'; x.lineJoin = 'round';
+  x.beginPath();
+  if (role === 'mg') { for (const dx of [-8, 0, 8]) { x.moveTo(32 + dx, 24); x.lineTo(32 + dx, 40); } }
+  else if (role === 'sniper') { x.lineWidth = 4; x.arc(32, 32, 9, 0, 7); x.moveTo(32, 18); x.lineTo(32, 46); x.moveTo(18, 32); x.lineTo(46, 32); }
+  else { x.moveTo(22, 37); x.lineTo(32, 26); x.lineTo(42, 37); }
+  x.stroke();
+  if (group) {
+    x.fillStyle = '#10151a'; x.beginPath(); x.arc(50, 14, 13, 0, 7); x.fill();
+    x.fillStyle = '#ffffff'; x.font = 'bold 19px Segoe UI, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.fillText(String(group), 50, 15);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+function ghostTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const x = c.getContext('2d');
+  x.strokeStyle = 'rgba(10,14,18,0.9)'; x.lineWidth = 9; x.lineJoin = 'round';
+  x.beginPath(); x.moveTo(32, 8); x.lineTo(56, 32); x.lineTo(32, 56); x.lineTo(8, 32); x.closePath(); x.stroke();
+  x.strokeStyle = '#ff8a6b'; x.lineWidth = 4; x.setLineDash([7, 5]); x.stroke();
+  x.fillStyle = '#ff8a6b'; x.font = 'bold 26px Segoe UI, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.fillText('?', 32, 34);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+function soundTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const x = c.getContext('2d');
+  x.strokeStyle = '#ffb347'; x.lineCap = 'round';
+  for (const [r, w] of [[10, 5], [19, 4], [28, 3]]) { x.lineWidth = w; x.beginPath(); x.arc(32, 32, r, 0, 7); x.stroke(); }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+function glowTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const x = c.getContext('2d');
+  const g = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+  g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.35, 'rgba(255,255,255,0.55)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+  x.fillStyle = g; x.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+}
+
+export function createUnits(scene, nav, data, rand, map, world) {
+  const units = [];
+  const ringGeo = new THREE.RingGeometry(0.62, 0.8, 28).rotateX(-Math.PI / 2);
+  const M = {};
+  for (const [k, t] of Object.entries(TEAMS)) M[k] = { accentHex: t.accent, tex: new Map() };
+  // markørbilleder laves efterhånden, som der bliver brug for dem (rolle, valgt, gruppetal)
+  function markerFor(u) {
+    const m = M[u.team], key = u.role + (u.selected ? 's' : 'n') + u.group;
+    let t = m.tex.get(key);
+    if (!t) { t = markerTexture(m.accentHex, u.selected, u.role, u.group); m.tex.set(key, t); }
+    return t;
+  }
+  const coneGeo = new THREE.CircleGeometry(1, 20, -Math.PI / 2 - FOV_FRONT, FOV_FRONT * 2).rotateX(-Math.PI / 2);
+  const coneMat = new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.06, depthWrite: false, toneMapped: false });
+  const suppGeo = new THREE.RingGeometry(0.98, 1.14, 28).rotateX(-Math.PI / 2);
+  let makeRig = null;
+
+  function makeSoldier(team, x, z, face, role = 'rifle') {
+    const m = M[team];
+    const g = new THREE.Group();
+    const body = new THREE.Group();
+    body.scale.setScalar(SCALE);
+    body.rotation.order = 'YXZ';
+    g.add(body);
+
+    const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: m.accentHex, transparent: true, opacity: 0.7, depthWrite: false }));
+    ring.position.y = 0.12;
+    ring.renderOrder = 2;
+    g.add(ring);
+    const marker = new THREE.Sprite(new THREE.SpriteMaterial({ map: null, sizeAttenuation: false, depthTest: false, transparent: true, opacity: 0 }));
+    marker.scale.setScalar(0.017);
+    marker.position.y = 3.2;
+    marker.renderOrder = 20;
+    g.add(marker);
+
+    // gul ring = under beskydning, orange = nedkæmpet
+    const suppRing = new THREE.Mesh(suppGeo, new THREE.MeshBasicMaterial({ color: '#ffd23d', transparent: true, opacity: 0, depthWrite: false, toneMapped: false }));
+    suppRing.position.y = 0.14;
+    suppRing.renderOrder = 3;
+    suppRing.visible = false;
+    g.add(suppRing);
+
+    // synsfeltet vises som en svag vifte på jorden, når soldaten er valgt
+    const cone = new THREE.Mesh(coneGeo, coneMat);
+    cone.scale.setScalar(32);
+    cone.position.y = 0.1;
+    cone.renderOrder = 1;
+    cone.visible = false;
+    g.add(cone);
+
+    g.position.set(x, 0, z);
+    scene.add(g);
+    const u = {
+      shock: 0, broken: false, dirA: 0, tA: -99, dirB: 0, tB: -99, threatDir: 0, threatT: -99, baseFace: face, sweep: rand() * 6,
+      group: 0, queue: [], dest: null, ghost: null, ghostT: -99, heardT: -99, cone,
+      role, w: ROLES[role], supp: 0, lastIncoming: -99, alertT: -99, firedT: -99, hold: false, burst: 0, still: 9, spotted: false, posture: 0, suppRing,
+      team, g, body, rig: null, ring, marker, x, z, face, faceTo: face, path: null, pi: 0, speed: ROLES[role].speed,
+      hp: HP, surpriseT: -99, alive: true, fall: 0, selected: false, cool: rand() * 1.5, scan: rand() * 0.3, target: null, moving: false,
+      stance: 0, anim: { phase: rand() * 6, move: 0, aim: 0, kick: 0, kneel: 0, prone: 0 },
+    };
+    body.rotation.y = face;
+    marker.material.map = markerFor(u);
+    units.push(u);
+    return u;
+  }
+
+  // Sætter Blender-modellen på alle soldater, når den er indlæst
+  function setModel(fn) {
+    makeRig = fn;
+    for (const u of units) {
+      u.rig = makeRig(u.team, u.role);
+      u.body.add(u.rig.root);
+      poseRig(u.rig, u.anim);
+    }
+  }
+
+  // Startpositioner: spilleren på en vej ved Brøndbyvester Kirke, tre fjendegrupper i nærheden
+  // og flere spredt ud over resten af kommunen
+  const KINDS = new Set(['residential', 'tertiary', 'unclassified']);
+  const verts = [];
+  for (const r of data.roads) if (KINDS.has(r.k) && !r.tn && !r.br) for (let i = 0; i < r.p.length; i += 2) {
+    const x = r.p[i], z = r.p[i + 1];
+    if (map.activeAt(x, z) && !nav.isBlocked(x, z)) verts.push([x, z]);
+  }
+  let start = [0, 0], bd = Infinity;
+  for (const v of verts) { const d = Math.hypot(v[0], v[1] - 40); if (d < bd) { bd = d; start = v; } }
+  const spots = [];
+  for (let i = verts.length - 1; i > 0; i--) { const j = (rand() * (i + 1)) | 0; [verts[i], verts[j]] = [verts[j], verts[i]]; }
+  for (const v of verts) {
+    if (spots.length >= 3) break;
+    const d = Math.hypot(v[0] - start[0], v[1] - start[1]);
+    if (d < 210 || d > 400) continue;
+    if (spots.some((s) => Math.hypot(s[0] - v[0], s[1] - v[1]) < 230)) continue;
+    spots.push(v);
+  }
+  // 25 fjendegrupper á 4 = 100 fjender. Afstanden mellem grupperne mindskes, indtil der er plads til alle.
+  for (let gap = 900; spots.length < 25 && gap >= 100; gap *= 0.75) for (const v of verts) {
+    if (spots.length >= 25) break;
+    if (Math.hypot(v[0] - start[0], v[1] - start[1]) < 600 || !map.inKommune(v[0], v[1])) continue;
+    if (spots.some((s) => Math.hypot(s[0] - v[0], s[1] - v[1]) < gap)) continue;
+    spots.push(v);
+  }
+  const squad = (team, c, roles, cols, face) => {
+    const rows = Math.ceil(roles.length / cols);
+    roles.forEach((role, i) => {
+      const col = i % cols, row = (i / cols) | 0;
+      const [x, z] = nav.nearestFree(c[0] + (col - (cols - 1) / 2) * 2.6, c[1] + (row - (rows - 1) / 2) * 2.6);
+      makeSoldier(team, x, z, face + (team === 'enemy' ? [-0.8, 0.8, 0, 0][i % 4] : 0), role);
+    });
+  };
+  // dit kompagni: 100 mand, samme fordeling som før (2/3 riffel, 1/6 maskingevær, 1/6 finskytte)
+  const playerRoles = Array.from({ length: 100 }, (_, i) => (i % 6 === 4 ? 'mg' : i % 6 === 5 ? 'sniper' : 'rifle'));
+  squad('player', start, playerRoles, 10, Math.PI);
+  spots.forEach((s, i) => squad('enemy', s, i % 3 === 2 ? ['rifle', 'rifle', 'sniper', 'mg'] : ['rifle', 'rifle', 'rifle', 'mg'], 2, Math.atan2(start[0] - s[0], start[1] - s[1])));
+
+  // Effekter
+  const glow = glowTexture();
+  const tracers = [], puffs = [];
+  const tracerGeo = new THREE.BoxGeometry(0.09, 0.09, 1);
+  const tracerMat = new THREE.MeshBasicMaterial({ color: '#ffe7a0', toneMapped: false });
+  function tracer(ax, ay, az, bx, by, bz) {
+    let t = tracers.find((t) => !t.mesh.visible);
+    if (!t) { if (tracers.length > 60) return; t = { mesh: new THREE.Mesh(tracerGeo, tracerMat) }; scene.add(t.mesh); tracers.push(t); }
+    t.a = new THREE.Vector3(ax, ay, az); t.b = new THREE.Vector3(bx, by, bz);
+    t.len = t.a.distanceTo(t.b); t.d = 0;
+    t.mesh.visible = true;
+    t.mesh.scale.set(1, 1, Math.min(7, t.len));
+    t.mesh.position.copy(t.a);
+    t.mesh.lookAt(t.b);
+  }
+  function puff(x, y, z, color, size, life, additive) {
+    let p = puffs.find((p) => !p.s.visible && p.additive === additive);
+    if (!p) {
+      if (puffs.length > 80) return;
+      const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow, transparent: true, depthWrite: false, blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending, toneMapped: !additive }));
+      scene.add(s);
+      p = { s, additive };
+      puffs.push(p);
+    }
+    p.s.material.color.set(color);
+    p.s.position.set(x, y, z);
+    p.s.visible = true;
+    p.t = 0; p.life = life; p.size = size;
+  }
+
+  // Markering af flyttemål
+  const ping = new THREE.Mesh(new THREE.RingGeometry(0.75, 1, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#8dffb0', transparent: true, opacity: 0, depthWrite: false, toneMapped: false }));
+  ping.position.y = 0.15; ping.renderOrder = 3;
+  scene.add(ping);
+  let pingT = 1;
+
+  const state = { combat: true, fog: true, breaks: 0, rallies: 0, heard: 0, ghosts: 0 };
+  let spotTimer = 0, now = 0;
+  const angDiff = (a, b) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d; };
+
+  // "Sidst set her": et mærke, hvor en fjende forsvandt ud af syne
+  const ghostTex = ghostTexture(), soundTex = soundTexture();
+  function setGhost(e, on) {
+    if (!on) { if (e.ghost) e.ghost.visible = false; return; }
+    if (!e.ghost) {
+      e.ghost = new THREE.Sprite(new THREE.SpriteMaterial({ map: ghostTex, sizeAttenuation: false, depthTest: false, transparent: true }));
+      e.ghost.scale.setScalar(0.03);
+      e.ghost.renderOrder = 19;
+      scene.add(e.ghost);
+    }
+    e.ghost.position.set(e.x, 2, e.z);
+    e.ghost.visible = true;
+    e.ghostT = now;
+    state.ghosts++;
+  }
+  // "Skud hørt herfra": en ring der breder sig omtrent dér, hvor lyden kom fra
+  const sounds = [];
+  function heard(x, z) {
+    let p = sounds.find((p) => !p.s.visible);
+    if (!p) {
+      if (sounds.length > 24) return;
+      p = { s: new THREE.Sprite(new THREE.SpriteMaterial({ map: soundTex, sizeAttenuation: false, depthTest: false, transparent: true })) };
+      p.s.renderOrder = 19;
+      scene.add(p.s);
+      sounds.push(p);
+    }
+    p.s.position.set(x, 2, z);
+    p.s.visible = true;
+    p.t = 0;
+  }
+  function hearShot(u) {
+    if (u.team !== 'enemy' || u.spotted || !state.fog || now - u.heardT < 2.5) return;
+    let bd = HEAR_PLAYER * u.w.loud;
+    for (const o of units) if (o.alive && o.team === 'player') bd = Math.min(bd, Math.hypot(o.x - u.x, o.z - u.z));
+    if (bd >= HEAR_PLAYER * u.w.loud) return;
+    u.heardT = now;
+    state.heard++;
+    const err = bd * 0.12;      // jo længere væk, jo mere usikker er retningen
+    heard(u.x + (rand() - 0.5) * 2 * err, u.z + (rand() - 0.5) * 2 * err);
+  }
+
+  // Hvor let er en soldat at få øje på? Stillestående og lavt er svært; den der skyder afslører sig.
+  function conceal(e) {
+    let c = e.moving ? (e.posture === 2 ? 0.5 : 1) : CONCEAL[e.posture];
+    c *= e.w.stealth;
+    if (now - e.firedT < 3) c = Math.max(c, e.w.loud);
+    return c;
+  }
+  // Dækning for målet e set fra skytten u: 0 ingen, 1 hæk, 2 hård (bil eller hushjørne). Gælder kun fra den side.
+  function coverOf(e, u) {
+    let c = world ? world.coverToward(e.x, e.z, u.x, u.z) : 0;
+    if (c < 2) {
+      const dx = u.x - e.x, dz = u.z - e.z, l = Math.hypot(dx, dz) || 1, nx = dx / l, nz = dz / l;
+      // står målet tæt op ad et hushjørne, dækker muren en del af kroppen
+      for (const s of [-0.8, 0.8]) {
+        const px = e.x - nz * s, pz = e.z + nx * s;
+        if (nav.rayHit(px, pz, px + nx * 4, pz + nz * 4, 0, 0) < 1) { c = 2; break; }
+      }
+    }
+    return c;
+  }
+  function suppress(e, amount, from, cv = 0) {
+    if (now - e.alertT > 6) e.surpriseT = now;      // første kontakt i lang tid: overrasket
+    e.supp = Math.min(1, e.supp + amount);
+    e.lastIncoming = now;
+    e.alertT = now;
+    // hvorfra kommer ilden? To forskellige retninger inden for få sekunder er krydsild.
+    const a = Math.atan2(from.x - e.x, from.z - e.z);
+    if (now - e.tA > 4 || Math.abs(angDiff(e.dirA, a)) < CROSS) { e.dirA = a; e.tA = now; }
+    else { e.dirB = a; e.tB = now; }
+    const cross = now - e.tA < 4 && now - e.tB < 4 && Math.abs(angDiff(e.dirA, e.dirB)) > CROSS;
+    const off = Math.abs(angDiff(e.face, a));
+    const flank = off > FOV_SIDE ? 2 : off > FOV_FRONT ? 1.4 : 1;
+    e.threatDir = a; e.threatT = now;
+    addShock(e, amount * SHOCK_FIRE * flank * (cross ? 2 : 1) * (cv ? 0.6 : 1));
+  }
+  function addShock(e, v) {
+    if (e.broken || !e.alive) return;
+    e.shock += v;
+    if (e.shock < 1) return;
+    // moralen bryder: soldaten opgiver sine ordrer og løber væk fra ilden
+    e.broken = true;
+    state.breaks++;
+    e.target = null; e.queue.length = 0; e.path = null; e.burst = 0;
+    const away = e.threatDir + Math.PI + (rand() - 0.5), d = 55 + rand() * 25;
+    const [tx, tz] = nav.nearestFree(e.x + Math.sin(away) * d, e.z + Math.cos(away) * d);
+    const path = nav.findPath(e.x, e.z, tx, tz);
+    if (path) { e.path = path; e.pi = 0; }
+  }
+
+  function setSelected(u, on) {
+    if (u.selected === on) return;
+    u.selected = on;
+    u.ring.material.color.set(on ? '#ffffff' : M[u.team].accentHex);
+    u.ring.material.opacity = on ? 0.95 : 0.7;
+    u.ring.scale.setScalar(on ? 1.25 : 1);
+    u.marker.material.map = markerFor(u);
+    u.marker.scale.setScalar(on ? 0.021 : 0.017);
+    u.cone.visible = on && u.alive;
+  }
+  function setGroup(list, n) {
+    for (const u of list) { u.group = n; u.marker.material.map = markerFor(u); }
+  }
+  // Vend front mod et punkt
+  function face(list, x, z) {
+    for (const u of list) if (u.alive && !u.broken) { u.faceTo = u.baseFace = Math.atan2(x - u.x, z - u.z); u.threatT = -99; }
+  }
+
+  function order(list, x, z, queue = false) {
+    list = list.filter((u) => u.alive && !u.broken);
+    if (!list.length) return 0;
+    // en ordre i kø regnes fra dér, hvor soldaten ender efter sine nuværende ordrer
+    const busy = (u) => queue && u.dest && (u.path || u.queue.length);
+    const at = (u) => (busy(u) ? u.dest : [u.x, u.z]);
+    let cx = 0, cz = 0;
+    for (const u of list) { const p = at(u); cx += p[0]; cz += p[1]; }
+    cx /= list.length; cz /= list.length;
+    let dx = x - cx, dz = z - cz;
+    const d = Math.hypot(dx, dz) || 1;
+    dx /= d; dz /= d;
+    const px = -dz, pz = dx;
+    const cols = Math.ceil(Math.sqrt(list.length * 1.5));
+    // forreste soldater får forreste række, og hver række fordeles fra side til side
+    const sorted = [...list].sort((a, b) => (at(b)[0] * dx + at(b)[1] * dz) - (at(a)[0] * dx + at(a)[1] * dz));
+    let moved = 0;
+    const routes = new Map();     // ruter på vejnettet deles af hele gruppen
+    for (let r = 0; r * cols < sorted.length; r++) {
+      const row = sorted.slice(r * cols, (r + 1) * cols).sort((a, b) => (at(a)[0] * px + at(a)[1] * pz) - (at(b)[0] * px + at(b)[1] * pz));
+      row.forEach((u, i) => {
+        const side = (i - (row.length - 1) / 2) * 2.7, back = r * 2.7;
+        const [tx, tz] = nav.nearestFree(x + px * side - dx * back, z + pz * side - dz * back);
+        if (busy(u)) { u.queue.push([tx, tz, side * 0.7]); u.dest = [tx, tz]; moved++; return; }
+        const path = nav.findPath(u.x, u.z, tx, tz, { cache: routes, lane: side * 0.7 });
+        if (path) { u.path = path; u.pi = 0; u.queue.length = 0; u.dest = [tx, tz]; moved++; }
+      });
+    }
+    ping.position.x = x; ping.position.z = z; pingT = 0;
+    return moved;
+  }
+
+  function update(dt, camDist, camX = 0, camZ = 0) {
+    const poseRange = Math.max(200, camDist * 1.3);   // soldater langt uden for billedet animeres ikke
+    now += dt;
+    // Hvilke fjender kan dine soldater se lige nu? Bygninger spærrer for udsynet.
+    spotTimer -= dt;
+    if (spotTimer <= 0) {
+      spotTimer = 0.25;
+      for (const e of units) {
+        if (!e.alive) continue;
+        const c = conceal(e), loud = now - e.firedT < 3;
+        let seen = false;
+        for (const o of units) {
+          if (o.team === e.team || !o.alive) continue;
+          const r = Math.max(15, o.w.sight * c), dx = e.x - o.x, dz = e.z - o.z, d2 = dx * dx + dz * dz;
+          if (d2 >= r * r) continue;
+          // synsfelt: bagud ses kun det helt nære, medmindre målet afslører sig ved at skyde
+          const ang = Math.abs(angDiff(o.face, Math.atan2(dx, dz)));
+          let f = FOV_MUL[ang < FOV_FRONT ? 0 : ang < FOV_SIDE ? 1 : 2];
+          if (loud) f = Math.max(f, 0.5);
+          if (o.broken) f *= 0.5;
+          const rf = Math.max(15, r * f);
+          if (d2 < rf * rf && nav.los(o.x, o.z, e.x, e.z)) { seen = true; break; }
+        }
+        if (e.team === 'enemy' && state.fog) { if (seen) setGhost(e, false); else if (e.spotted) setGhost(e, true); }
+        e.spotted = seen;
+      }
+    }
+    const markerOpacity = smoothstep(330, 520, camDist);
+    for (const u of units) {
+      if (!u.alive) {
+        if (u.fall < 1) {
+          u.fall = Math.min(1, u.fall + dt * 2.6);
+          // en liggende soldat bliver liggende; andre falder bagover
+          const k = 1 - u.deadProne, f2 = u.fall * u.fall;
+          // en død soldat ruller om på siden, så han ikke ligner en levende i liggende stilling
+          u.body.rotation.x = -f2 * 1.5 * k;
+          u.body.rotation.z = f2 * u.deadRoll * (u.deadProne ? 1.35 : 0.6);
+          u.body.position.y = u.fall * (0.16 * k + 0.12 * u.deadProne);
+          const a = u.anim;
+          a.move = 0; a.aim *= 1 - u.fall; a.kneel *= 1 - u.fall; a.prone = u.deadProne;
+          if (u.rig) poseRig(u.rig, a);
+          if (u.fall >= 1) placePool(u);
+        } else if (u.pool && u.pool.scale.x < u.poolSize) {
+          u.pool.scale.setScalar(Math.min(u.poolSize, u.pool.scale.x + dt * 0.12));   // blodpølen breder sig langsomt
+        }
+        continue;
+      }
+      const w = u.w;
+      // nedkæmpning klinger af, når der ikke længere skydes efter soldaten
+      if (now - u.lastIncoming > 1.2) u.supp = Math.max(0, u.supp - 0.14 * dt);
+      // chokket lægger sig langsomt i ro; en soldat på flugt samler sig, når han er kommet væk og får fred
+      if (u.broken) { if (!u.path && now - u.lastIncoming > 6) { u.broken = false; u.shock = 0.5; state.rallies++; } }
+      else if (now - u.lastIncoming > 3) u.shock = Math.max(0, u.shock - 0.04 * dt);
+      const pinned = u.supp >= PINNED;
+      // fjenden søger selv dækning under beskydning
+      if (u.team === 'enemy') u.stance = u.target || u.supp > 0.2 ? (u.hp <= 1 ? 2 : 1) : 0;
+      const wantStance = u.broken ? (u.path ? 0 : 2) : pinned ? 2 : u.stance;     // en nedkæmpet soldat kaster sig ned, uanset ordre
+      // effektiv stilling lige nu: knælende soldater rejser sig for at løbe, liggende kravler
+      const st = u.anim.prone > 0.5 ? 2 : u.anim.kneel > 0.5 && !u.moving ? 1 : 0;
+      u.posture = st;
+      // bevægelse
+      u.moving = false;
+      if (u.path) {
+        let step = (u.broken ? u.speed * 1.15 : wantStance === 2 ? CRAWL_SPEED : u.speed * (1 - 0.3 * u.supp)) * dt;
+        while (u.path && step > 0) {
+          const wp = u.path[u.pi];
+          const dx = wp[0] - u.x, dz = wp[1] - u.z, d = Math.hypot(dx, dz);
+          if (d <= step) {
+            u.x = wp[0]; u.z = wp[1]; step -= d;
+            if (++u.pi >= u.path.length) {
+              u.path = null;
+              const q = u.queue.shift();      // næste rutepunkt i køen
+              if (q) { const p = nav.findPath(u.x, u.z, q[0], q[1], { lane: q[2] }); if (p) { u.path = p; u.pi = 0; } }
+            }
+          }
+          else { u.x += (dx / d) * step; u.z += (dz / d) * step; u.faceTo = Math.atan2(dx, dz); step = 0; }
+        }
+        u.moving = true;
+      }
+      u.still = u.moving ? 0 : u.still + dt;
+      // mål og ild
+      let aiming = false;
+      if (state.combat && !u.broken) {
+        u.scan -= dt;
+        if (u.scan <= 0) {
+          u.scan = 0.3;
+          let best = null, bd = w.range;
+          for (const e of units) {
+            if (!e.alive || e.team === u.team || !e.spotted) continue;
+            const d = Math.hypot(e.x - u.x, e.z - u.z);
+            if (d < bd && nav.los(u.x, u.z, e.x, e.z)) { bd = d; best = e; }
+          }
+          // et nyt mål uden for synsfeltet koster et øjebliks reaktionstid
+          if (best && best !== u.target && Math.abs(angDiff(u.face, Math.atan2(best.x - u.x, best.z - u.z))) > FOV_FRONT) u.cool = Math.max(u.cool, 0.8);
+          u.target = best;
+        }
+        if (u.target && !u.target.alive) u.target = null;
+        u.cool -= dt;
+        if (u.target) {
+          const e = u.target;
+          u.alertT = now;
+          const aim = Math.atan2(e.x - u.x, e.z - u.z);
+          const dist = Math.hypot(e.x - u.x, e.z - u.z);
+          const holding = u.hold && dist > HOLD_RANGE && u.supp < 0.2;       // hold ild: vent på ordre, men svar igen under beskydning
+          const stunned = now - u.surpriseT < SURPRISE;                       // overrasket: kan ikke svare igen endnu
+          const ready = (w.moveFire || !u.moving) && u.still >= w.setup;      // tunge våben skal i stilling først
+          aiming = !holding && (w.moveFire || !u.moving);
+          if (!u.moving && !holding) u.faceTo = aim;
+          // sigtelinjen prøves igen i skudøjeblikket: er der kommet en bygning imellem, opgives målet
+          if (u.cool <= 0 && !nav.los(u.x, u.z, e.x, e.z)) { u.target = null; u.scan = 0; }
+          else if (dt > 0 && u.cool <= 0 && !holding && !stunned && ready && (u.moving || Math.abs(angDiff(u.face, aim)) < 0.35)) {
+            if (u.burst <= 0) u.burst = w.burst[0] + Math.floor(rand() * (w.burst[1] - w.burst[0] + 1));
+            u.burst--;
+            u.cool = (u.burst > 0 ? w.rate : w.gap[0] + rand() * (w.gap[1] - w.gap[0])) * (1 + 1.5 * u.supp);
+            u.anim.kick = u.role === 'sniper' ? 0.09 : 0.05;
+            u.firedT = now;
+            const [mh, mf] = MUZZLE[st];
+            const mx = u.x + Math.sin(aim) * mf - Math.cos(aim) * 0.15, mz = u.z + Math.cos(aim) * mf + Math.sin(aim) * 0.15, my = mh * SCALE;
+            const ep = e.posture ?? 0;
+            const cv = coverOf(e, u);
+            const surprise = now - e.alertT > 6 || now - e.surpriseT < SURPRISE ? 2.2 : 1;   // baghold: målet aner ikke uråd
+            const off = Math.abs(angDiff(e.face, Math.atan2(u.x - e.x, u.z - e.z)));
+            const flank = off > FOV_SIDE ? 1.5 : off > FOV_FRONT ? 1.2 : 1;                  // ild i siden eller ryggen
+            hearShot(u);
+            const chance = w.acc * (u.moving ? 0.4 : STEADY[st]) * (u.role === 'mg' && st === 2 ? 1.4 : 1) * (e.moving ? 0.7 : 1)
+              * COVER[ep] * COVER_MUL[cv] * (1 - 0.4 * (dist / w.range)) * (1 - 0.8 * u.supp) * surprise * flank;
+            const hit = rand() < Math.min(0.9, chance);
+            // skuddet trykker målet og dem lige omkring ned, også når det ikke rammer
+            const push = w.supp * (cv ? 0.6 : 1) * (surprise > 1 ? 1.6 : 1) * (hit ? 1.5 : 1);
+            const hr = HEAR * w.loud;
+            for (const o of units) {
+              if (o === e || !o.alive || o.team !== e.team) continue;
+              const dx = o.x - e.x, dz = o.z - e.z;
+              if (dx * dx + dz * dz < w.suppR * w.suppR) suppress(o, push * 0.5, u, cv);
+              else if (o.team === 'enemy' && !o.target && now - o.lastIncoming > 4 && (o.x - u.x) ** 2 + (o.z - u.z) ** 2 < hr * hr) {
+                // fjender i nærheden hører skuddet og vender sig lidt efter mod lyden
+                o.threatDir = Math.atan2(u.x - o.x, u.z - o.z) + (rand() - 0.5) * 0.5;
+                if (now - o.threatT > 10) o.threatT = now + 1;      // ny alarm: et øjebliks forsinkelse
+                else if (now >= o.threatT) o.threatT = now;
+              }
+            }
+            suppress(e, push, u, cv);
+            if (hit) addShock(e, SHOCK_HIT);
+            if (hit) {
+              tracer(mx, my, mz, e.x, BODY_Y[ep] * SCALE, e.z);
+              e.hp -= w.dmg;
+              puff(e.x, BODY_Y[ep] * SCALE, e.z, '#b9aa92', 2.2, 0.35, false);
+              if (e.hp <= 0) kill(e);
+            } else if (cv && rand() < 0.6) {
+              // skuddet går i dækningen foran målet
+              const k = 1.2 + rand() * 1.6, wx = e.x - Math.sin(aim) * k + (rand() - 0.5) * 1.2, wz = e.z - Math.cos(aim) * k + (rand() - 0.5) * 1.2;
+              tracer(mx, my, mz, wx, 0.9, wz);
+              puff(wx, 1.0, wz, cv === 1 ? '#6f8f4a' : '#cfcbc2', 2.0, 0.4, false);
+            } else {
+              const sp = 1.5 + dist * 0.03, ox = (rand() - 0.5) * sp * 2, oz = (rand() - 0.5) * sp * 2;
+              const over = 4 + rand() * 14;
+              const tx = e.x + ox + Math.sin(aim) * over, tz = e.z + oz + Math.cos(aim) * over;
+              // forbiere stopper i den første væg, de rammer
+              const t = nav.rayHit(u.x, u.z, tx, tz, 1, 0);
+              if (t < 1) {
+                const wx = u.x + (tx - u.x) * t, wz = u.z + (tz - u.z) * t, wy = Math.max(0.4, my * (1 - t) + 0.1 * t);
+                tracer(mx, my, mz, wx, wy, wz);
+                puff(wx, wy, wz, '#c9c2b4', 2.0, 0.4, false);
+              } else {
+                tracer(mx, my, mz, tx, 0.1, tz);
+                if (!nav.isBlocked(tx, tz)) puff(tx, 0.4, tz, '#a89b84', 2.6, 0.55, false);
+              }
+            }
+            puff(mx, my, mz, '#ffd98a', u.role === 'mg' ? 3.0 : 2.4, 0.07, true);
+          }
+        } else u.burst = 0;
+      } else u.target = null;
+      // uden mål: vend front mod der, hvor ilden kom fra. Fjendens poster afsøger ellers deres sektor.
+      if (!u.target && !u.moving && !u.broken) {
+        if (now >= u.threatT && now - u.threatT < 10 && now - u.surpriseT >= SURPRISE) { u.faceTo = u.threatDir; if (u.team === 'enemy') u.baseFace = u.threatDir; }
+        else if (u.team === 'enemy') u.faceTo = u.baseFace + Math.sin(now * 0.3 + u.sweep) * 0.5;
+      }
+
+      // drej og animer
+      u.face += clamp(angDiff(u.face, u.faceTo), -dt * 9, dt * 9);
+      u.body.rotation.y = u.face;
+      const a = u.anim;
+      if (u.moving) a.phase += dt * 10.5;
+      a.kneel += ((wantStance === 1 ? 1 : 0) - a.kneel) * Math.min(1, dt * 7);
+      a.prone += ((wantStance === 2 ? 1 : 0) - a.prone) * Math.min(1, dt * (pinned ? 7 : 4.5));
+      a.move += ((u.moving ? 1 : 0) - a.move) * Math.min(1, dt * 9);
+      a.aim += ((aiming ? 1 : 0) - a.aim) * Math.min(1, dt * 7);
+      u.suppRing.visible = u.supp > 0.05 || u.broken;
+      if (u.suppRing.visible) { u.suppRing.material.opacity = u.broken ? 0.95 : 0.25 + 0.7 * u.supp; u.suppRing.material.color.set(u.broken ? '#ff4d8d' : pinned ? '#ff7a2a' : '#ffd23d'); }
+      u.cone.rotation.y = u.face;
+      a.kick *= Math.exp(-dt * 22);
+      if (u.rig && Math.abs(u.x - camX) < poseRange && Math.abs(u.z - camZ) < poseRange) poseRig(u.rig, a);
+    }
+    // hold lidt afstand til hinanden
+    for (let i = 0; i < units.length; i++) {
+      const a = units[i];
+      if (!a.alive) continue;
+      for (let j = i + 1; j < units.length; j++) {
+        const b = units[j];
+        if (!b.alive) continue;
+        const dx = b.x - a.x, dz = b.z - a.z, d2 = dx * dx + dz * dz;
+        if (d2 > 1.7 || d2 < 1e-6) continue;
+        const d = Math.sqrt(d2), k = ((1.3 - d) / d) * 0.5 * Math.min(1, dt * 8);
+        if (k <= 0) continue;
+        const ax = a.x - dx * k, az = a.z - dz * k, bx = b.x + dx * k, bz = b.z + dz * k;
+        if (!nav.isBlocked(ax, az)) { a.x = ax; a.z = az; }
+        if (!nav.isBlocked(bx, bz)) { b.x = bx; b.z = bz; }
+      }
+    }
+    for (const u of units) {
+      u.g.position.set(u.x, 0, u.z);
+      u.g.visible = u.team === 'player' || !state.fog || u.spotted;   // fjender, ingen af dine soldater har opdaget, vises ikke
+      u.marker.material.opacity = u.alive ? markerOpacity : 0;
+      u.marker.visible = u.alive && markerOpacity > 0.01;
+    }
+
+    for (const e of units) {
+      if (!e.ghost || !e.ghost.visible) continue;
+      const k = (now - e.ghostT) / GHOST_LIFE;
+      if (k >= 1 || !state.fog) e.ghost.visible = false;
+      else e.ghost.material.opacity = 0.9 * (1 - k * k);
+    }
+    for (const p of sounds) {
+      if (!p.s.visible) continue;
+      p.t += dt;
+      const k = p.t / 6;
+      if (k >= 1) { p.s.visible = false; continue; }
+      p.s.scale.setScalar(0.022 + 0.03 * Math.min(1, p.t * 1.5));
+      p.s.material.opacity = 1 - k * k;
+    }
+    for (const t of tracers) {
+      if (!t.mesh.visible) continue;
+      t.d += dt * 420;
+      if (t.d >= t.len) { t.mesh.visible = false; continue; }
+      t.mesh.position.lerpVectors(t.a, t.b, t.d / t.len);
+    }
+    for (const p of puffs) {
+      if (!p.s.visible) continue;
+      p.t += dt;
+      const k = p.t / p.life;
+      if (k >= 1) { p.s.visible = false; continue; }
+      p.s.scale.setScalar(p.size * (p.additive ? 1 : 0.5 + k));
+      p.s.material.opacity = (p.additive ? 1 : 0.55) * (1 - k);
+      if (!p.additive) p.s.position.y += dt * 1.2;
+    }
+    if (pingT < 1) {
+      pingT = Math.min(1, pingT + dt * 1.6);
+      ping.scale.setScalar(1 + pingT * 3.5);
+      ping.material.opacity = (1 - pingT) * 0.9;
+    }
+  }
+
+  function setStance(list, stance) {
+    for (const u of list) if (u.alive) u.stance = stance;
+  }
+  // Hold ild: soldaterne skyder ikke, før ordren hæves (eller fjenden er helt tæt på)
+  function setHold(list, on) {
+    for (const u of list) if (u.alive) u.hold = on;
+  }
+
+  // Døde soldater: grå og mørke (så de skiller sig ud fra levende) og med en blodpøl under kroppen
+  const deadMats = new Map();
+  function deadMaterial(m) {
+    let d = deadMats.get(m);
+    if (!d) { d = m.clone(); d.color = new THREE.Color('#6e6a66'); d.roughness = 1; deadMats.set(m, d); }
+    return d;
+  }
+  const poolGeo = new THREE.CircleGeometry(1, 20).rotateX(-Math.PI / 2);
+  const poolMat = new THREE.MeshBasicMaterial({ color: '#3a0d0b', transparent: true, opacity: 0.85, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
+  const tmpV = new THREE.Vector3();
+  function placePool(u) {
+    if (u.pool) return;
+    const torso = u.rig && u.rig.n.torso;
+    if (torso) torso.getWorldPosition(tmpV); else tmpV.set(u.x, 0, u.z);
+    u.pool = new THREE.Mesh(poolGeo, poolMat);
+    u.pool.position.set(tmpV.x, 0.06, tmpV.z);
+    u.pool.scale.set(0.3, 1, 0.3);
+    u.pool.rotation.y = rand() * 6;
+    u.poolSize = 0.9 + rand() * 0.5;
+    u.pool.renderOrder = 1;
+    scene.add(u.pool);
+  }
+
+  function kill(u) {
+    u.alive = false;
+    u.deadProne = u.anim.prone > 0.5 ? 1 : 0;
+    u.deadRoll = rand() < 0.5 ? -1 : 1;
+    if (u.rig) u.rig.root.traverse((o) => { if (o.isMesh) o.material = deadMaterial(o.material); });
+    u.path = null;
+    u.target = null;
+    u.queue.length = 0;
+    u.broken = false;
+    u.cone.visible = false;
+    setGhost(u, false);
+    // kammerater tæt på rystes af tabet
+    for (const o of units) if (o !== u && o.team === u.team && (o.x - u.x) ** 2 + (o.z - u.z) ** 2 < DEATH_R * DEATH_R) addShock(o, SHOCK_DEATH);
+    u.spotted = true;          // den faldne bliver liggende synligt
+    u.suppRing.visible = false;
+    setSelected(u, false);
+    u.ring.visible = false;
+    u.marker.visible = false;
+  }
+
+  return { units, update, order, face, setSelected, setStance, setHold, setGroup, setModel, state, start };
+}
