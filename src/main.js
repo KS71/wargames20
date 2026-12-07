@@ -530,6 +530,8 @@ if (params.has('auto')) {
     document.title = `moved=${moved} stats=${JSON.stringify(stats)} units=${army.units.length}`;
   }, 300);
 }
+// afprøvning: ?blasts=6 slår granater ned omkring kameraets midte (cam.x, cam.z)
+if (params.has('blasts')) setTimeout(() => { for (let i = 0; i < +params.get('blasts'); i++) army.explode(cam.x + (Math.random() - 0.5) * 50, cam.z + (Math.random() - 0.5) * 50); }, 300);
 let testHouse = null;
 if (params.has('house')) {
   // afprøvning: send alle ind i det nærmeste hus med vinduer

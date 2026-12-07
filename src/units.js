@@ -4,6 +4,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { clamp, smoothstep, pointInPoly, polyBounds } from './util.js';
 import { windowSlots, charBuilding } from './buildings.js';
 import { createFire, FLAME, SMOKE, EMBER } from './fire.js';
+import { createCraters } from './crater.js';
 import { PALETTES, poseRig } from './soldier.js';
 
 const SCALE = 1.5;
@@ -625,9 +626,8 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
   }
 
   // ---------- Morterer, eksplosioner og brand ----------
-  const shells = [], burning = [], burnt = [], craters = [];
-  const craterGeo = new THREE.CircleGeometry(1, 18).rotateX(-Math.PI / 2);
-  const craterMat = new THREE.MeshBasicMaterial({ color: '#1d1a17', transparent: true, opacity: 0.6, depthWrite: false });
+  const shells = [], burning = [], burnt = [];
+  const addCrater = createCraters(scene);
   const sootMat = new THREE.MeshBasicMaterial({ color: '#0d0c0b', transparent: true, opacity: 0.85, depthWrite: false, side: THREE.DoubleSide });
   // sigtemærker: cirklen granaterne lander i, og en ring der viser morterernes rækkevidde
   const aimMat = new THREE.MeshBasicMaterial({ color: '#ff9d3c', transparent: true, opacity: 0.85, depthWrite: false, depthTest: false, toneMapped: false });
@@ -683,9 +683,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     puff(x, y + 1.5, z, '#5d564d', 11, 1.6, false);
     puff(x + 1.5, y + 0.8, z - 1, '#8a8072', 8, 1.2, false);
     if (!hb && !nav.isBlocked(x, z)) {
-      let c = craters.length < 220 ? null : craters[craterN++ % craters.length];
-      if (!c) { c = new THREE.Mesh(craterGeo, craterMat); c.renderOrder = 1; scene.add(c); craters.push(c); }
-      c.position.set(x, 0.06, z); c.scale.setScalar(2.2 + rand() * 1.6);
+      addCrater(x, z, 2 + rand() * 1.4, rand);
     }
     for (const e of units) {
       if (!e.alive) continue;
@@ -703,7 +701,6 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     }
     if (hb && rand() < MORTAR.fire) ignite(hb);
   }
-  let craterN = 0;
   // Huset bryder i brand: alle derinde flygter ud, og ingen kan gå ind
   function ignite(b, t0 = 0) {
     if (b.fire || b.burnt) return;
@@ -1210,5 +1207,5 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     u.marker.visible = false;
   }
 
-  return { units, update, order, garrison, pickBuilding, aim, fireMission, ignite, face, setSelected, setStance, setHold, setGroup, setModel, state, start };
+  return { units, update, order, garrison, pickBuilding, aim, fireMission, ignite, explode, face, setSelected, setStance, setHold, setGroup, setModel, state, start };
 }
