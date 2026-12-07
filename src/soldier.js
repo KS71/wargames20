@@ -59,6 +59,7 @@ function makeRig(root, role = 'rifle') {
   const n = {};
   for (const name of PARTS) n[name] = root.getObjectByName(name);
   // alle tre våben ligger i modellen; vis kun rollens, og lad det styre arme og sigte
+  if (!WEAPONS[role]) role = 'rifle';      // roller uden eget håndvåben (morter) bærer en riffel
   for (const [r, name] of Object.entries(WEAPONS)) {
     const w = root.getObjectByName(name);
     w.visible = r === role;

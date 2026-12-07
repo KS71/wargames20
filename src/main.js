@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { rng, clamp, lerp, smoothstep, initMap } from './util.js';
 import { createWorld } from './world.js';
 import { buildNav } from './nav.js';
-import { createUnits, STANCES, ROLES } from './units.js';
+import { createUnits, STANCES, ROLES, MORTAR } from './units.js';
 import { loadSoldier } from './soldier.js';
 import { wind } from './scenery.js';
 
@@ -183,12 +183,30 @@ function screenOf(u) {
 // ---------- Styring ----------
 const boxEl = document.getElementById('selbox'), infoEl = document.getElementById('sel');
 const selected = () => players.filter((u) => u.selected);
-const stanceBtns = [...document.querySelectorAll('#stance button:not(#hold)')];
+const stanceBtns = [...document.querySelectorAll('#stance button:not(#hold):not(#mortar)')];
 function setStance(i) { army.setStance(selected(), i); refreshInfo(); }
 stanceBtns.forEach((b, i) => b.addEventListener('click', () => setStance(i)));
 const holdBtn = document.getElementById('hold');
 function toggleHold() { const sel = selected(); army.setHold(sel, !(sel.length && sel.every((u) => u.hold))); refreshInfo(); }
 holdBtn.addEventListener('click', toggleHold);
+// Morter: knappen (eller G) slår sigtet til; næste venstreklik på kortet er målet
+const mortarBtn = document.getElementById('mortar');
+let mortarMode = false;
+function setMortarMode(on) {
+  mortarMode = on && selected().some((u) => u.role === 'mortar' && u.alive);
+  mortarBtn.classList.toggle('on', mortarMode);
+  canvas.style.cursor = '';
+  if (mortarMode) { const p = groundAt(mouse.x, mouse.y); army.aim(selected(), p?.x, p?.z); infoEl.textContent = `Vælg mål: klik på kortet (${MORTAR.min}–${MORTAR.max} m). Granaterne lander tilfældigt i cirklen. Esc fortryder.`; }
+  else { army.aim([]); refreshInfo(); }
+}
+mortarBtn.addEventListener('click', () => setMortarMode(!mortarMode));
+function fireMortars(p, keep) {
+  const r = army.fireMission(selected(), p.x, p.z);
+  if (!keep || !r.firing) setMortarMode(false);
+  const why = r.far ? 'målet er for langt væk' : r.near ? 'målet er for tæt på' : r.housed ? 'morterer kan ikke skyde inde fra et hus' : r.empty ? 'ikke flere granater' : '';
+  infoEl.textContent = r.firing ? `${r.firing} ${r.firing === 1 ? 'morter' : 'morterer'} skyder${why ? ` – resten kan ikke: ${why}` : ''}` : `Ingen morterer kan skyde: ${why}`;
+  setTimeout(() => { if (!mortarMode) refreshInfo(); }, 3000);
+}
 function refreshInfo() {
   const n = selected().length, alive = players.filter((u) => u.alive).length;
   const sel = selected();
@@ -198,7 +216,10 @@ function refreshInfo() {
   const fled = sel.filter((u) => u.broken).length;
   const allHold = n > 0 && sel.every((u) => u.hold);
   const housed = sel.filter((u) => u.in).length;
-  infoEl.textContent = n ? `${roles}${same}${allHold ? ' · holder ilden' : ''}${pinned ? ` · ${pinned} nedkæmpet` : ''}${fled ? ` · ${fled} på flugt` : ''}${housed ? ` · ${housed} i hus` : ''} – højreklik for at flytte` : `${alive} soldater – klik på en soldat, eller hold Shift og træk en ramme`;
+  const tubes = sel.filter((u) => u.role === 'mortar'), shells = tubes.reduce((a, u) => a + u.ammo, 0);
+  mortarBtn.classList.toggle('none', !tubes.length);
+  if (!tubes.length && mortarMode) setMortarMode(false);
+  infoEl.textContent = n ? `${roles}${same}${allHold ? ' · holder ilden' : ''}${pinned ? ` · ${pinned} nedkæmpet` : ''}${fled ? ` · ${fled} på flugt` : ''}${housed ? ` · ${housed} i hus` : ''}${tubes.length ? ` · ${shells} granater` : ''} – højreklik for at flytte` : `${alive} soldater – klik på en soldat, eller hold Shift og træk en ramme`;
   holdBtn.classList.toggle('on', allHold);
   stanceBtns.forEach((b, i) => b.classList.toggle('on', n > 0 && sel.every((u) => u.stance === i)));
   refreshGroups();
@@ -211,7 +232,7 @@ function selectOnly(list, additive) {
 
 // ---------- Grupper på tasterne 1-9 ----------
 const groupsEl = document.getElementById('groups'), composeEl = document.getElementById('compose');
-const SHORT = { rifle: 'R', mg: 'M', sniper: 'F' };
+const SHORT = { rifle: 'R', mg: 'M', sniper: 'F', mortar: 'Mo' };
 const members = (n) => players.filter((u) => u.alive && u.group === n);
 let groupsKey = '';
 function refreshGroups() {
@@ -320,6 +341,7 @@ canvas.addEventListener('pointerdown', (e) => {
 });
 canvas.addEventListener('pointermove', (e) => {
   mouse.x = e.clientX; mouse.y = e.clientY;
+  if (mortarMode) { const p = groundAt(e.clientX, e.clientY); army.aim(selected(), p?.x, p?.z); }
   if (left) {
     if (Math.hypot(e.clientX - left.x, e.clientY - left.y) > 5) left.drag = true;
     if (left.drag && left.box) {
@@ -347,7 +369,8 @@ canvas.addEventListener('pointermove', (e) => {
 canvas.addEventListener('pointerup', (e) => {
   if (e.button === 0 && left) {
     canvas.style.cursor = '';
-    if (left.drag && !left.box) { /* kortet er flyttet; valget af soldater er uændret */ }
+    if (mortarMode && !left.drag) { const p = groundAt(e.clientX, e.clientY); if (p) fireMortars(p, e.shiftKey); }
+    else if (left.drag && !left.box) { /* kortet er flyttet; valget af soldater er uændret */ }
     else if (left.drag) {
       const x0 = Math.min(left.x, e.clientX), x1 = Math.max(left.x, e.clientX), y0 = Math.min(left.y, e.clientY), y1 = Math.max(left.y, e.clientY);
       selectOnly(players.filter((u) => { if (!u.alive) return false; const [sx, sy, ok] = screenOf(u); return ok && sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1; }), e.ctrlKey);
@@ -364,7 +387,8 @@ canvas.addEventListener('pointerup', (e) => {
     boxEl.style.display = 'none';
     left = null;
   } else if (e.button === 2 && right) {
-    if (!right.drag) {
+    if (!right.drag && mortarMode) setMortarMode(false);      // højreklik fortryder sigtet
+    else if (!right.drag) {
       const p = groundAt(e.clientX, e.clientY);
       const sel = selected();
       // højreklik på et hus med vinduer: soldaterne går ind og tager plads ved vinduerne
@@ -392,7 +416,8 @@ const keys = new Set();
 window.addEventListener('keydown', (e) => {
   keys.add(e.code);
   if (e.code === 'AltLeft') e.preventDefault();     // ellers tager browserens menu fokus
-  if (e.code === 'Escape') selectOnly([], false);
+  if (e.code === 'Escape') { if (mortarMode) setMortarMode(false); else selectOnly([], false); }
+  if (e.code === 'KeyG') setMortarMode(!mortarMode);
   const st = { KeyZ: 0, KeyX: 1, KeyC: 2 }[e.code];
   if (st !== undefined && !e.ctrlKey) setStance(st);
   if (e.code === 'KeyH') toggleHold();
@@ -505,12 +530,14 @@ if (params.has('auto')) {
     document.title = `moved=${moved} stats=${JSON.stringify(stats)} units=${army.units.length}`;
   }, 300);
 }
+let testHouse = null;
 if (params.has('house')) {
   // afprøvning: send alle ind i det nærmeste hus med vinduer
   setTimeout(() => {
     let best = null, bd = Infinity;
     for (const b of world.buildings) { if (!b.o.windows) continue; const d = Math.hypot(b.box.cx - army.start[0], b.box.cz - army.start[1]); if (d < bd && d > +params.get('house')) { bd = d; best = b; } }
-    const r = army.garrison(players, best, best.box.cx, best.box.cz + 50);
+    const r = army.garrison(players.filter((u) => u.role !== 'mortar'), best, best.box.cx, best.box.cz + 50);
+    testHouse = best;
     cam.x = best.box.cx; cam.z = best.box.cz;
     document.title = 'house ' + JSON.stringify(r);
   }, 300);
@@ -519,7 +546,12 @@ if (params.has('debug')) {
   setTimeout(() => {
     const sim = parseInt(params.get('sim') ?? '0');
     const t0 = performance.now();
-    for (let i = 0; i < sim; i++) army.update(0.05, 300);
+    let fireLog = '';
+    for (let i = 0; i < sim; i++) {
+      army.update(0.05, 300);
+      // afprøvning: lad mortererne skyde på det besatte hus midt i simuleringen
+      if (testHouse && i === +params.get('shell')) fireLog = JSON.stringify(army.fireMission(players, testHouse.box.cx, testHouse.box.cz)) + ' housedBefore=' + players.filter((u) => u.in).length;
+    }
     const simMs = Math.round(performance.now() - t0);
     const gl = renderer.getContext();
     const ext = gl.getExtension('WEBGL_debug_renderer_info');
@@ -530,7 +562,7 @@ if (params.has('debug')) {
       shadowMap: !!sun.shadow.map, mapSize: sun.shadow.map ? [sun.shadow.map.width, sun.shadow.map.height] : null,
       sunPos: sun.position.toArray().map(Math.round), target: sun.target.position.toArray().map(Math.round),
       ext: shadowExt, calls: renderer.info.render.calls, tris: renderer.info.render.triangles, world: world.stats(), title: document.title,
-      housed: players.filter((u) => u.in).length, entering: players.filter((u) => u.enter).length, simMs, foe: (() => { const f = army.units.filter((u) => u.team === 'enemy' && u.alive); return { alive: f.length, z: Math.round(f.reduce((a, u) => a + u.z, 0) / (f.length || 1)), moving: f.filter((u) => u.path).length, fighting: f.filter((u) => u.target).length }; })(), state: army.state, broken: army.units.filter((u) => u.broken).length, shocked: army.units.filter((u) => u.alive && u.shock > 0.3).length, ghosts: army.units.filter((u) => u.ghost && u.ghost.visible).length, alive: army.units.filter((u) => u.alive).length, aliveP: players.filter((u) => u.alive).length, pos: players.map((u) => [Math.round(u.x), Math.round(u.z), u.path ? 1 : 0].join('/')).join(' '), firstPlayer: [players[0].x, players[0].z].map(Math.round), start: army.start,
+      fireLog, house: testHouse && { fire: !!testHouse.fire, burnt: !!testHouse.burnt }, housed: players.filter((u) => u.in).length, shellsLeft: army.units.filter((u) => u.role === 'mortar').reduce((a, u) => a + u.ammo, 0), entering: players.filter((u) => u.enter).length, simMs, foe: (() => { const f = army.units.filter((u) => u.team === 'enemy' && u.alive); return { alive: f.length, z: Math.round(f.reduce((a, u) => a + u.z, 0) / (f.length || 1)), moving: f.filter((u) => u.path).length, fighting: f.filter((u) => u.target).length }; })(), state: army.state, broken: army.units.filter((u) => u.broken).length, shocked: army.units.filter((u) => u.alive && u.shock > 0.3).length, ghosts: army.units.filter((u) => u.ghost && u.ghost.visible).length, alive: army.units.filter((u) => u.alive).length, aliveP: players.filter((u) => u.alive).length, pos: players.map((u) => [Math.round(u.x), Math.round(u.z), u.path ? 1 : 0].join('/')).join(' '), firstPlayer: [players[0].x, players[0].z].map(Math.round), start: army.start,
     });
     document.body.appendChild(el);
   }, parseFloat(params.get('debug')) || 1000);
