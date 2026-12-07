@@ -1,7 +1,8 @@
 // Soldater: modeller, bevægelse, formationer, simpel ildkamp og effekter.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { clamp, smoothstep } from './util.js';
+import { clamp, smoothstep, pointInPoly, polyBounds } from './util.js';
+import { windowSlots } from './buildings.js';
 import { PALETTES, poseRig } from './soldier.js';
 
 const SCALE = 1.5;
@@ -323,6 +324,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
   function conceal(e) {
     let c = e.moving ? (e.posture === 2 ? 0.5 : 1) : CONCEAL[e.posture];
     c *= e.w.stealth;
+    if (e.in) c *= 0.6;      // i et vindue er der mindre at se
     if (now - e.firedT < 3) c = Math.max(c, e.w.loud);
     return c;
   }
@@ -361,6 +363,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     // moralen bryder: soldaten opgiver sine ordrer og løber væk fra ilden
     e.broken = true;
     state.breaks++;
+    vacate(e);
     e.target = null; e.queue.length = 0; e.path = null; e.burst = 0;
     const away = e.threatDir + Math.PI + (rand() - 0.5), d = 55 + rand() * 25;
     const [tx, tz] = nav.nearestFree(e.x + Math.sin(away) * d, e.z + Math.cos(away) * d);
@@ -377,6 +380,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     u.marker.material.map = markerFor(u);
     u.marker.scale.setScalar(on ? 0.021 : 0.017);
     u.cone.visible = on && u.alive;
+    if (u.in) showDecal(u);
   }
   function setGroup(list, n) {
     for (const u of list) { u.group = n; u.marker.material.map = markerFor(u); }
@@ -389,6 +393,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
   function order(list, x, z, queue = false, silent = false) {
     list = list.filter((u) => u.alive && !u.broken);
     if (!list.length) return 0;
+    for (const u of list) vacate(u);      // en ny ordre sender soldaten ud af huset
     // en ordre i kø regnes fra dér, hvor soldaten ender efter sine nuværende ordrer
     const busy = (u) => queue && u.dest && (u.path || u.queue.length);
     const at = (u) => (busy(u) ? u.dest : [u.x, u.z]);
@@ -416,6 +421,176 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     }
     if (!silent) { ping.position.x = x; ping.position.z = z; pingT = 0; }
     return moved;
+  }
+
+  // ---------- Bygninger kan besættes ----------
+  // Soldater står ved vinduerne i stueetagen. De ser og skyder ud gennem deres eget vindue og har hård dækning af muren.
+  const HC = 48, houseCells = new Map();
+  const hkey = (ix, iz) => (ix + 512) * 4096 + iz + 512;
+  for (const b of world.buildings) {
+    if (!b.o.windows) continue;
+    const bb = polyBounds(b.p);
+    for (let iz = Math.floor(bb.z0 / HC); iz <= Math.floor(bb.z1 / HC); iz++) for (let ix = Math.floor(bb.x0 / HC); ix <= Math.floor(bb.x1 / HC); ix++) {
+      const k = hkey(ix, iz);
+      let arr = houseCells.get(k);
+      if (!arr) houseCells.set(k, (arr = []));
+      arr.push(b);
+    }
+  }
+  const topOf = (b) => b.o.wallH + (b.o.gabled ? b.o.roofH : 0);
+  function buildingAt(x, z, y) {
+    const arr = houseCells.get(hkey(Math.floor(x / HC), Math.floor(z / HC)));
+    if (arr) for (const b of arr) if (y <= topOf(b) && pointInPoly(b.p, x, z)) return b;
+    return null;
+  }
+  // Hvilket hus peger musen på? Strålen følges ned fra oven, så et klik på tag eller væg rammer huset.
+  function pickBuilding(o, d) {
+    if (d.y > -1e-3) return null;
+    for (let y = 60; y >= 0.5; y -= 0.5) {
+      const t = (y - o.y) / d.y;
+      if (t < 0) continue;
+      const x = o.x + d.x * t, z = o.z + d.z * t, b = buildingAt(x, z, y);
+      if (b) return { b, x, z };
+    }
+    return null;
+  }
+  const slotsOf = (b) => b.slots || (b.slots = windowSlots(b));
+  const doorOf = (s) => nav.nearestFree(s.wx + s.nx * 1.6, s.wz + s.nz * 1.6);
+
+  // Soldaten i vinduet: et lille billede uden på ruden
+  const decalGeo = new THREE.PlaneGeometry(1, 1), decalTex = new Map();
+  function decalTexture(team, role, sel) {
+    const key = team + role + (sel ? 1 : 0);
+    let t = decalTex.get(key);
+    if (t) return t;
+    const c = document.createElement('canvas');
+    c.width = 64; c.height = 72;
+    const x = c.getContext('2d'), P = PALETTES[team];
+    x.fillStyle = '#12171c'; x.fillRect(0, 0, 64, 72);
+    x.fillStyle = P.Uniform;
+    x.beginPath(); x.moveTo(8, 72); x.quadraticCurveTo(10, 48, 32, 46); x.quadraticCurveTo(54, 48, 56, 72); x.fill();     // skuldre
+    x.fillStyle = '#c9a17e'; x.beginPath(); x.arc(32, 34, 10, 0, 7); x.fill();                                           // ansigt
+    x.fillStyle = P.Helmet; x.beginPath(); x.arc(32, 31, 13, Math.PI, 0); x.fill(); x.fillRect(17, 30, 30, 4);            // hjelm
+    x.strokeStyle = '#0c0f12'; x.lineWidth = 4; x.lineCap = 'round'; x.beginPath(); x.moveTo(40, 58); x.lineTo(60, 44); x.stroke();   // våben
+    if (ROLE_MARK[role]) { x.fillStyle = ROLE_MARK[role].color; x.fillRect(0, 60, 64, 12); }
+    x.strokeStyle = sel ? '#ffffff' : P.Accent; x.lineWidth = sel ? 9 : 7; x.strokeRect(0, 0, 64, 72);
+    t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    decalTex.set(key, t);
+    return t;
+  }
+  function showDecal(u) {
+    const s = u.in;
+    if (!u.decal) { u.decal = new THREE.Mesh(decalGeo, new THREE.MeshBasicMaterial({ toneMapped: false })); scene.add(u.decal); }
+    u.decal.material.map = decalTexture(u.team, u.role, u.selected);
+    u.decal.position.set(s.wx + s.nx * 0.07, s.y, s.wz + s.nz * 0.07);
+    u.decal.rotation.y = Math.atan2(s.nx, s.nz);
+    u.decal.scale.set(s.w * 1.12, s.h * 1.12, 1);
+    u.decal.visible = true;
+  }
+
+  // Mærke over taget (antal og tunge våben) og en farvet kant om husets fod
+  const outlineMat = new THREE.MeshBasicMaterial({ color: TEAMS.player.accent, transparent: true, opacity: 0.85, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+  function badgeTexture(n, mg, sn) {
+    const c = document.createElement('canvas');
+    c.width = 256; c.height = 64;
+    const x = c.getContext('2d');
+    const w = 92 + (mg ? 52 : 0) + (sn ? 52 : 0), x0 = (256 - w) / 2;
+    x.fillStyle = 'rgba(16,21,26,0.94)'; x.strokeStyle = TEAMS.player.accent; x.lineWidth = 4;
+    x.beginPath(); x.roundRect(x0 + 2, 6, w - 4, 52, 26); x.fill(); x.stroke();
+    let cx = x0 + 30;
+    x.fillStyle = TEAMS.player.accent;
+    x.beginPath(); x.arc(cx, 27, 9, Math.PI, 0); x.fill(); x.fillRect(cx - 11, 26, 22, 3);
+    x.beginPath(); x.arc(cx, 33, 6, 0, Math.PI); x.fill();
+    x.beginPath(); x.moveTo(cx - 13, 49); x.quadraticCurveTo(cx - 12, 40, cx, 41); x.quadraticCurveTo(cx + 12, 40, cx + 13, 49); x.fill();
+    x.fillStyle = '#ffffff'; x.font = 'bold 28px Segoe UI, sans-serif'; x.textAlign = 'left'; x.textBaseline = 'middle';
+    x.fillText(String(n), cx + 18, 33);
+    cx = x0 + 104;
+    x.font = 'bold 20px Segoe UI, sans-serif';
+    if (mg) {
+      x.strokeStyle = ROLE_MARK.mg.color; x.lineWidth = 6; x.setLineDash([11, 6]); x.beginPath(); x.arc(cx, 32, 10, 0, 7); x.stroke(); x.setLineDash([]);
+      x.fillText(String(mg), cx + 17, 33); cx += 52;
+    }
+    if (sn) {
+      x.strokeStyle = ROLE_MARK.sniper.color; x.lineWidth = 5; x.beginPath();
+      for (const [ax, ay] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { x.moveTo(cx + ax * 4, 32 + ay * 4); x.lineTo(cx + ax * 13, 32 + ay * 13); }
+      x.stroke(); x.fillText(String(sn), cx + 17, 33);
+    }
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  }
+  function refreshHouse(b) {
+    const inside = units.filter((u) => u.alive && u.inB === b);
+    if (!b.mark) {
+      if (!inside.length) return;
+      const pos = [], p = b.p, n = p.length, W = 0.7;
+      for (let i = 0; i < n; i += 2) {
+        const j = (i + 2) % n, dx = p[j] - p[i], dz = p[j + 1] - p[i + 1], len = Math.hypot(dx, dz);
+        if (len < 0.05) continue;
+        const ex = (dx / len) * W, ez = (dz / len) * W, nx = (dz / len) * W, nz = (-dx / len) * W;
+        const a = [p[i] - ex, p[i + 1] - ez], c = [p[j] + ex, p[j + 1] + ez];
+        pos.push(a[0], 0.14, a[1], c[0], 0.14, c[1], c[0] + nx, 0.14, c[1] + nz, a[0], 0.14, a[1], c[0] + nx, 0.14, c[1] + nz, a[0] + nx, 0.14, a[1] + nz);
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      const outline = new THREE.Mesh(g, outlineMat);
+      outline.renderOrder = 2;
+      const badge = new THREE.Sprite(new THREE.SpriteMaterial({ sizeAttenuation: false, depthTest: false, transparent: true }));
+      badge.scale.set(0.13, 0.0325, 1);
+      badge.position.set(b.box.cx, topOf(b) + 3, b.box.cz);
+      badge.renderOrder = 21;
+      scene.add(outline, badge);
+      b.mark = { outline, badge, key: '' };
+    }
+    b.mark.outline.visible = b.mark.badge.visible = inside.length > 0;
+    if (!inside.length) return;
+    const mg = inside.filter((u) => u.role === 'mg').length, sn = inside.filter((u) => u.role === 'sniper').length;
+    const key = inside.length + '/' + mg + '/' + sn;
+    if (key === b.mark.key) return;
+    b.mark.key = key;
+    if (b.mark.badge.material.map) b.mark.badge.material.map.dispose();
+    b.mark.badge.material.map = badgeTexture(inside.length, mg, sn);
+    b.mark.badge.material.needsUpdate = true;
+  }
+  function enterNow(u) {
+    const { b, slot } = u.enter;
+    u.enter = null; u.in = slot; u.inB = b;
+    u.x = slot.x; u.z = slot.z; u.path = null;
+    u.face = u.faceTo = u.baseFace = Math.atan2(slot.nx, slot.nz);
+    u.body.visible = false; u.ring.visible = false;
+    showDecal(u);
+    refreshHouse(b);
+  }
+  // Forlader huset (eller opgiver at gå derhen). dead: soldaten faldt på sin plads.
+  function vacate(u, dead = false) {
+    if (u.enter) { u.enter.slot.taken = null; u.enter = null; }
+    if (!u.in) return;
+    const s = u.in, b = u.inB;
+    s.taken = null; u.in = null; u.inB = null;
+    if (u.decal) u.decal.visible = false;
+    u.body.visible = true;
+    if (!dead) { u.ring.visible = true; [u.x, u.z] = doorOf(s); }
+    refreshHouse(b);
+  }
+  // Sender soldater ind i et hus. De får vinduerne nærmest det sted, der blev klikket på.
+  function garrison(list, b, hx, hz) {
+    list = list.filter((u) => u.alive && !u.broken && u.team === 'player');
+    const need = list.filter((u) => u.inB !== b && !(u.enter && u.enter.b === b));
+    const free = slotsOf(b).filter((s) => !s.taken).sort((a, c) => Math.hypot(a.wx - hx, a.wz - hz) - Math.hypot(c.wx - hx, c.wz - hz));
+    let sent = 0;
+    for (const u of need) {
+      const s = free[sent];
+      if (!s) break;
+      vacate(u);
+      const [dx, dz] = doorOf(s);
+      const path = nav.findPath(u.x, u.z, dx, dz);
+      if (!path && Math.hypot(u.x - dx, u.z - dz) > 4) { free.splice(sent, 1); continue; }
+      s.taken = u; u.enter = { b, slot: s }; u.queue.length = 0; u.dest = [dx, dz];
+      if (path) { u.path = path; u.pi = 0; } else enterNow(u);
+      sent++;
+    }
+    return { sent, left: need.length - sent, slots: slotsOf(b).length };
   }
 
   // Fjendens fremrykning: grupperne marcherer mod din styrke, standser og kæmper ved kontakt
@@ -527,6 +702,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
           else { u.x += (dx / d) * step; u.z += (dz / d) * step; u.faceTo = Math.atan2(dx, dz); step = 0; }
         }
         u.moving = true;
+        if (!u.path && u.enter) enterNow(u);
       }
       u.still = u.moving ? 0 : u.still + dt;
       // mål og ild
@@ -627,6 +803,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
         else if (u.team === 'enemy') u.faceTo = u.baseFace + Math.sin(now * 0.3 + u.sweep) * 0.5;
       }
 
+      if (u.in && !u.target && now - u.threatT >= 10) u.faceTo = Math.atan2(u.in.nx, u.in.nz);     // tilbage til at se ud ad vinduet
       // drej og animer
       u.face += clamp(angDiff(u.face, u.faceTo), -dt * 9, dt * 9);
       u.body.rotation.y = u.face;
@@ -645,10 +822,10 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     // hold lidt afstand til hinanden
     for (let i = 0; i < units.length; i++) {
       const a = units[i];
-      if (!a.alive) continue;
+      if (!a.alive || a.in) continue;
       for (let j = i + 1; j < units.length; j++) {
         const b = units[j];
-        if (!b.alive) continue;
+        if (!b.alive || b.in) continue;
         const dx = b.x - a.x, dz = b.z - a.z, d2 = dx * dx + dz * dz;
         if (d2 > 1.7 || d2 < 1e-6) continue;
         const d = Math.sqrt(d2), k = ((1.3 - d) / d) * 0.5 * Math.min(1, dt * 8);
@@ -734,6 +911,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
 
   function kill(u) {
     u.alive = false;
+    vacate(u, true);
     u.deadProne = u.anim.prone > 0.5 ? 1 : 0;
     u.deadRoll = rand() < 0.5 ? -1 : 1;
     if (u.rig) u.rig.root.traverse((o) => { if (o.isMesh) o.material = deadMaterial(o.material); });
@@ -752,5 +930,5 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     u.marker.visible = false;
   }
 
-  return { units, update, order, face, setSelected, setStance, setHold, setGroup, setModel, state, start };
+  return { units, update, order, garrison, pickBuilding, face, setSelected, setStance, setHold, setGroup, setModel, state, start };
 }

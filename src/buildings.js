@@ -163,15 +163,10 @@ export function styleBuildings(buildings, rand) {
   return out;
 }
 
-function buildOne(acc, ring, o, box) {
-  const { win, plain, roof } = acc;
+// Ring med ekstra punkter hvor tagryggen krydser en væg
+function wallPoints(ring, o, box) {
   const vc = (x, z) => (x - box.cx) * box.vx + (z - box.cz) * box.vz;
-  const uc = (x, z) => (x - box.cx) * box.ux + (z - box.cz) * box.uz;
-  const hv = Math.max(box.hv, 0.01);
-  const rh = (v) => (o.gabled ? Math.max(0, o.roofH * (1 - Math.abs(v) / hv)) : 0);
   const EPS = 0.02;
-
-  // Ring med ekstra punkter hvor tagryggen krydser en væg
   const pts = [];
   const n = ring.length / 2;
   for (let i = 0; i < n; i++) {
@@ -185,6 +180,42 @@ function buildOne(acc, ring, o, box) {
       pts.push({ x: ax + (bx - ax) * t, z: az + (bz - az) * t, v: 0 });
     }
   }
+  return pts;
+}
+
+// Vinduespladser i stueetagen: ét sted bag hvert vindue, hvor en soldat kan stå og skyde ud.
+// Pladsen ligger en halv meter inde bag muren, så soldaten ser ud gennem sit eget vindue, men ikke gennem husets andre vægge.
+export function windowSlots(b) {
+  const { p: ring, o, box } = b;
+  if (!o.windows) return [];
+  const pts = wallPoints(ring, o, box), m = pts.length, out = [];
+  if (m < 3) return out;
+  const fh = o.wallH / o.floors;
+  for (let i = 0; i < m; i++) {
+    const A = pts[i], B = pts[(i + 1) % m];
+    const dx = B.x - A.x, dz = B.z - A.z, len = Math.hypot(dx, dz);
+    if (len < 2.3) continue;
+    const nw = Math.max(1, Math.round(len / 3.3)), nx = dz / len, nz = -dx / len;
+    for (let k = 0; k < nw; k++) {
+      const t = (k + 0.5) / nw, d = t * len;
+      if (d < 1.2 || len - d < 1.2) continue;      // ikke helt ude ved hjørnet
+      const wx = A.x + dx * t, wz = A.z + dz * t, x = wx - nx * 0.5, z = wz - nz * 0.5;
+      if (!pointInPoly(ring, x, z)) continue;
+      out.push({ x, z, wx, wz, nx, nz, w: (0.344 * len) / nw, h: 0.39 * fh, y: 0.555 * fh, taken: null });
+    }
+  }
+  return out;
+}
+
+function buildOne(acc, ring, o, box) {
+  const { win, plain, roof } = acc;
+  const vc = (x, z) => (x - box.cx) * box.vx + (z - box.cz) * box.vz;
+  const uc = (x, z) => (x - box.cx) * box.ux + (z - box.cz) * box.uz;
+  const hv = Math.max(box.hv, 0.01);
+  const rh = (v) => (o.gabled ? Math.max(0, o.roofH * (1 - Math.abs(v) / hv)) : 0);
+  const EPS = 0.02;
+
+  const pts = wallPoints(ring, o, box);
   const m = pts.length;
   if (m < 3) return;
   const H = o.wallH, Z = [0, 0];

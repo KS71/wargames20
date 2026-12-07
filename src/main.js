@@ -197,7 +197,8 @@ function refreshInfo() {
   const pinned = sel.filter((u) => u.supp >= 0.65 && !u.broken).length;
   const fled = sel.filter((u) => u.broken).length;
   const allHold = n > 0 && sel.every((u) => u.hold);
-  infoEl.textContent = n ? `${roles}${same}${allHold ? ' · holder ilden' : ''}${pinned ? ` · ${pinned} nedkæmpet` : ''}${fled ? ` · ${fled} på flugt` : ''} – højreklik for at flytte` : `${alive} soldater – klik på en soldat, eller hold Shift og træk en ramme`;
+  const housed = sel.filter((u) => u.in).length;
+  infoEl.textContent = n ? `${roles}${same}${allHold ? ' · holder ilden' : ''}${pinned ? ` · ${pinned} nedkæmpet` : ''}${fled ? ` · ${fled} på flugt` : ''}${housed ? ` · ${housed} i hus` : ''} – højreklik for at flytte` : `${alive} soldater – klik på en soldat, eller hold Shift og træk en ramme`;
   holdBtn.classList.toggle('on', allHold);
   stanceBtns.forEach((b, i) => b.classList.toggle('on', n > 0 && sel.every((u) => u.stance === i)));
   refreshGroups();
@@ -365,7 +366,14 @@ canvas.addEventListener('pointerup', (e) => {
   } else if (e.button === 2 && right) {
     if (!right.drag) {
       const p = groundAt(e.clientX, e.clientY);
-      if (p && M.activeAt(p.x, p.z)) army.order(selected(), p.x, p.z, e.shiftKey);     // shift: læg rutepunktet i kø
+      const sel = selected();
+      // højreklik på et hus med vinduer: soldaterne går ind og tager plads ved vinduerne
+      const hit = p && sel.length && !e.shiftKey ? army.pickBuilding(ray.ray.origin, ray.ray.direction) : null;
+      if (hit) {
+        const r = army.garrison(sel, hit.b, hit.x, hit.z);
+        refreshInfo();
+        if (r.left) { infoEl.textContent = r.slots ? `Huset har ${r.slots} vinduespladser – ${r.left} soldater blev udenfor` : 'Huset har ingen vinduer at stå ved'; setTimeout(refreshInfo, 3000); }
+      } else if (p && M.activeAt(p.x, p.z)) army.order(sel, p.x, p.z, e.shiftKey);     // shift: læg rutepunktet i kø
     }
     right = null;
   } else if (e.button === 1) mid = null;
@@ -497,6 +505,16 @@ if (params.has('auto')) {
     document.title = `moved=${moved} stats=${JSON.stringify(stats)} units=${army.units.length}`;
   }, 300);
 }
+if (params.has('house')) {
+  // afprøvning: send alle ind i det nærmeste hus med vinduer
+  setTimeout(() => {
+    let best = null, bd = Infinity;
+    for (const b of world.buildings) { if (!b.o.windows) continue; const d = Math.hypot(b.box.cx - army.start[0], b.box.cz - army.start[1]); if (d < bd && d > +params.get('house')) { bd = d; best = b; } }
+    const r = army.garrison(players, best, best.box.cx, best.box.cz + 50);
+    cam.x = best.box.cx; cam.z = best.box.cz;
+    document.title = 'house ' + JSON.stringify(r);
+  }, 300);
+}
 if (params.has('debug')) {
   setTimeout(() => {
     const sim = parseInt(params.get('sim') ?? '0');
@@ -512,7 +530,7 @@ if (params.has('debug')) {
       shadowMap: !!sun.shadow.map, mapSize: sun.shadow.map ? [sun.shadow.map.width, sun.shadow.map.height] : null,
       sunPos: sun.position.toArray().map(Math.round), target: sun.target.position.toArray().map(Math.round),
       ext: shadowExt, calls: renderer.info.render.calls, tris: renderer.info.render.triangles, world: world.stats(), title: document.title,
-      simMs, foe: (() => { const f = army.units.filter((u) => u.team === 'enemy' && u.alive); return { alive: f.length, z: Math.round(f.reduce((a, u) => a + u.z, 0) / (f.length || 1)), moving: f.filter((u) => u.path).length, fighting: f.filter((u) => u.target).length }; })(), state: army.state, broken: army.units.filter((u) => u.broken).length, shocked: army.units.filter((u) => u.alive && u.shock > 0.3).length, ghosts: army.units.filter((u) => u.ghost && u.ghost.visible).length, alive: army.units.filter((u) => u.alive).length, aliveP: players.filter((u) => u.alive).length, pos: players.map((u) => [Math.round(u.x), Math.round(u.z), u.path ? 1 : 0].join('/')).join(' '), firstPlayer: [players[0].x, players[0].z].map(Math.round), start: army.start,
+      housed: players.filter((u) => u.in).length, entering: players.filter((u) => u.enter).length, simMs, foe: (() => { const f = army.units.filter((u) => u.team === 'enemy' && u.alive); return { alive: f.length, z: Math.round(f.reduce((a, u) => a + u.z, 0) / (f.length || 1)), moving: f.filter((u) => u.path).length, fighting: f.filter((u) => u.target).length }; })(), state: army.state, broken: army.units.filter((u) => u.broken).length, shocked: army.units.filter((u) => u.alive && u.shock > 0.3).length, ghosts: army.units.filter((u) => u.ghost && u.ghost.visible).length, alive: army.units.filter((u) => u.alive).length, aliveP: players.filter((u) => u.alive).length, pos: players.map((u) => [Math.round(u.x), Math.round(u.z), u.path ? 1 : 0].join('/')).join(' '), firstPlayer: [players[0].x, players[0].z].map(Math.round), start: army.start,
     });
     document.body.appendChild(el);
   }, parseFloat(params.get('debug')) || 1000);
