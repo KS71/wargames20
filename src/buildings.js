@@ -15,6 +15,7 @@ const FLAT_TYPES = new Set(['school', 'sports_centre', 'sports_hall', 'industria
 class Acc {
   constructor() { this.pos = []; this.nor = []; this.uv = []; this.col = []; }
   // Trekant med flad normal. "want" bestemmer hvilken vej fladen skal vende.
+  // col er én farve til hele trekanten eller en liste med én farve pr. hjørne
   tri(a, b, c, ua, ub, uc, col, want) {
     const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
     const e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
@@ -24,20 +25,40 @@ class Acc {
     nx /= l; ny /= l; nz /= l;
     if (nx * want[0] + ny * want[1] + nz * want[2] < 0) {
       [b, c] = [c, b]; [ub, uc] = [uc, ub];
+      if (Array.isArray(col)) col = [col[0], col[2], col[1]];
       nx = -nx; ny = -ny; nz = -nz;
     }
     this.pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
     this.nor.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
     this.uv.push(ua[0], ua[1], ub[0], ub[1], uc[0], uc[1]);
-    for (let i = 0; i < 3; i++) this.col.push(col.r, col.g, col.b);
+    for (let i = 0; i < 3; i++) { const k = Array.isArray(col) ? col[i] : col; this.col.push(k.r, k.g, k.b); }
   }
   quad(a, b, c, d, ua, ub, uc, ud, col, want) {
-    this.tri(a, b, c, ua, ub, uc, col, want);
-    this.tri(a, c, d, ua, uc, ud, col, want);
+    const pc = Array.isArray(col);
+    this.tri(a, b, c, ua, ub, uc, pc ? [col[0], col[1], col[2]] : col, want);
+    this.tri(a, c, d, ua, uc, ud, pc ? [col[0], col[2], col[3]] : col, want);
   }
-  box(cx, cz, y0, w, d, h, ang, col) {
+  // Skrå bjælke fra punkt a til punkt b med kvadratisk tværsnit
+  beam(a, b, s, col) {
+    const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], l = Math.hypot(...d) || 1;
+    d[0] /= l; d[1] /= l; d[2] /= l;
+    let u = [d[2], 0, -d[0]];
+    const ul = Math.hypot(...u);
+    u = ul < 1e-3 ? [1, 0, 0] : u.map((v) => v / ul);
+    const v = [d[1] * u[2] - d[2] * u[1], d[2] * u[0] - d[0] * u[2], d[0] * u[1] - d[1] * u[0]];
+    const h = s / 2, Z = [0, 0];
+    const P = (o, su, sv) => [o[0] + (u[0] * su + v[0] * sv) * h, o[1] + (u[1] * su + v[1] * sv) * h, o[2] + (u[2] * su + v[2] * sv) * h];
+    const ring = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+    for (let i = 0; i < 4; i++) {
+      const [p, q] = [ring[i], ring[(i + 1) % 4]];
+      const want = [u[0] * (p[0] + q[0]) + v[0] * (p[1] + q[1]), u[1] * (p[0] + q[0]) + v[1] * (p[1] + q[1]), u[2] * (p[0] + q[0]) + v[2] * (p[1] + q[1])];
+      this.quad(P(a, ...p), P(b, ...p), P(b, ...q), P(a, ...q), Z, Z, Z, Z, col, want);
+    }
+    this.quad(P(b, -1, -1), P(b, 1, -1), P(b, 1, 1), P(b, -1, 1), Z, Z, Z, Z, col, d);
+  }
+  box(cx, cz, y0, w, d, h, ang, col, tilt = 0) {
     const ca = Math.cos(ang), sa = Math.sin(ang);
-    const P = (lx, lz, y) => [cx + lx * ca - lz * sa, y, cz + lx * sa + lz * ca];
+    const P = (lx, lz, y) => [cx + lx * ca - lz * sa, y + lx * tilt, cz + lx * sa + lz * ca];
     const hw = w / 2, hd = d / 2, y1 = y0 + h, Z = [0, 0];
     const c = [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]];
     for (let i = 0; i < 4; i++) {
@@ -265,21 +286,174 @@ function buildOne(acc, ring, o, box) {
   }
 }
 
+// Forkulet overflade på ruiner: ujævn sod, revner og lidt aske
+function charTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const x = c.getContext('2d');
+  x.fillStyle = '#d8d4cf'; x.fillRect(0, 0, 128, 128);
+  let s = 9;
+  const r = () => ((s = (s * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < 260; i++) {
+    const g = x.createRadialGradient(0, 0, 0, 0, 0, 1);
+    const k = r() < 0.6 ? 0 : 255, a = 0.05 + r() * 0.16;
+    g.addColorStop(0, `rgba(${k},${k},${k},${a})`); g.addColorStop(1, `rgba(${k},${k},${k},0)`);
+    const cx = r() * 128, cy = r() * 128, rad = 3 + r() * 18;
+    x.save(); x.translate(cx, cy); x.scale(rad, rad * (0.4 + r() * 1.2)); x.fillStyle = g; x.beginPath(); x.arc(0, 0, 1, 0, 7); x.fill(); x.restore();
+  }
+  x.strokeStyle = 'rgba(0,0,0,0.35)'; x.lineWidth = 1;
+  for (let i = 0; i < 14; i++) {
+    let px = r() * 128, py = r() * 128;
+    x.beginPath(); x.moveTo(px, py);
+    for (let j = 0; j < 5; j++) { px += (r() - 0.5) * 22; py += r() * 14; x.lineTo(px, py); }
+    x.stroke();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  return t;
+}
+
 export function makeBuildingMaterials() {
   return {
     win: new THREE.MeshStandardMaterial({ map: windowTexture(), vertexColors: true, roughness: 0.9, metalness: 0 }),
     plain: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0, side: THREE.DoubleSide }),
     roof: new THREE.MeshStandardMaterial({ map: roofTexture(), vertexColors: true, roughness: 0.82, metalness: 0, side: THREE.DoubleSide }),
+    ruin: new THREE.MeshStandardMaterial({ map: charTexture(), vertexColors: true, roughness: 1, metalness: 0, side: THREE.DoubleSide }),
   };
 }
 
-// Bygger alle bygninger i én flise som tre sammenlagte net (vægge med vinduer, glatte flader, tage).
+const SOOT = new THREE.Color('#141110'), ASH = new THREE.Color('#2e2a27');
+
+// Et udbrændt hus: taget er styrtet sammen, murene står tilbage med takkede, sodsorte kanter
+// og tomme vindueshuller, og indeni ligger forkullede bjælker og murbrokker.
+function buildRuin(A, b, rand) {
+  const { p: ring, o, box, area } = b;
+  const H = o.wallH, T = 0.3, fh = H / o.floors;
+  const pts = wallPoints(ring, { gabled: false }, box), m = pts.length;
+  if (m < 3) return;
+  const base = o.wallCol.clone().multiplyScalar(0.5).lerp(SOOT, 0.3);       // forneden kan man stadig ane murens farve
+  const colAt = (y) => base.clone().lerp(SOOT, Math.min(1, y / (H * 0.6) + 0.15));
+  const inner = SOOT.clone().multiplyScalar(0.8);
+  const ph1 = rand() * 9, ph2 = rand() * 9, up = [0, 1, 0], down = [0, -1, 0];
+  const hAt = (s, corner) => {
+    let f = 0.64 + 0.22 * Math.sin(s * 0.29 + ph1) + 0.15 * Math.sin(s * 0.93 + ph2) + (rand() - 0.5) * 0.25;
+    if (corner) f = Math.max(f, 0.82 + rand() * 0.18);          // hjørnerne holder bedst
+    return H * Math.min(1, Math.max(0.1, f));
+  };
+  let s = 0;
+  for (let i = 0; i < m; i++) {
+    const P0 = pts[i], P1 = pts[(i + 1) % m];
+    const dx = P1.x - P0.x, dz = P1.z - P0.z, len = Math.hypot(dx, dz);
+    if (len < 0.05) continue;
+    const ex = dx / len, ez = dz / len, nx = ez, nz = -ex;
+    const P = (d, off, y) => [P0.x + ex * d + nx * off, y, P0.z + ez * d + nz * off];
+    const nw = o.windows && len >= 2.3 ? Math.max(1, Math.round(len / 3.3)) : 0;
+    const wins = [], cuts = [0, len];
+    for (let k = 0; k < nw; k++) {
+      const c = ((k + 0.5) / nw) * len, hw = (0.172 * len) / nw;
+      wins.push([c - hw, c + hw]); cuts.push(c - hw, c + hw);
+    }
+    cuts.sort((a, c) => a - c);
+    const cols = [];
+    for (let j = 0; j < cuts.length - 1; j++) {
+      const a = cuts[j], c = cuts[j + 1], n = Math.max(1, Math.ceil((c - a) / 1.3));
+      for (let q = 0; q < n; q++) cols.push([a + ((c - a) * q) / n, a + ((c - a) * (q + 1)) / n]);
+    }
+    for (const [d0, d1] of cols) {
+      if (d1 - d0 < 0.02) continue;
+      const mid = (d0 + d1) / 2, h = hAt(s + mid, mid < 1 || len - mid < 1);
+      let parts = [[0, h]];
+      if (wins.some((w) => mid > w[0] && mid < w[1])) {
+        for (let f = 0; f < o.floors; f++) {
+          const w0 = f * fh + 0.36 * fh, w1 = f * fh + 0.75 * fh, next = [];
+          for (const [y0, y1] of parts) {
+            if (w1 <= y0 || w0 >= y1) { next.push([y0, y1]); continue; }
+            if (w0 > y0) next.push([y0, w0]);
+            if (w1 < y1) next.push([w1, y1]);
+          }
+          parts = next;
+        }
+      }
+      for (const [y0, y1] of parts) {
+        if (y1 - y0 < 0.06) continue;
+        const c0 = colAt(y0), c1 = colAt(y1), uv = (d, y) => [d / 3, y / 3];
+        A.quad(P(d0, 0, y0), P(d1, 0, y0), P(d1, 0, y1), P(d0, 0, y1), uv(s + d0, y0), uv(s + d1, y0), uv(s + d1, y1), uv(s + d0, y1), [c0, c0, c1, c1], [nx, 0, nz]);
+        A.quad(P(d0, -T, y0), P(d1, -T, y0), P(d1, -T, y1), P(d0, -T, y1), uv(s + d0, y0), uv(s + d1, y0), uv(s + d1, y1), uv(s + d0, y1), inner, [-nx, 0, -nz]);
+        const Z = uv(s + d0, 0), Z1 = uv(s + d1, 0.1);
+        A.quad(P(d0, 0, y1), P(d1, 0, y1), P(d1, -T, y1), P(d0, -T, y1), Z, Z1, Z1, Z, SOOT, up);
+        if (y0 > 0.01) A.quad(P(d0, 0, y0), P(d1, 0, y0), P(d1, -T, y0), P(d0, -T, y0), Z, Z1, Z1, Z, SOOT, down);
+        A.quad(P(d0, 0, y0), P(d0, -T, y0), P(d0, -T, y1), P(d0, 0, y1), Z, Z1, Z1, Z, [c0, c0, c1, c1], [-ex, 0, -ez]);
+        A.quad(P(d1, 0, y0), P(d1, -T, y0), P(d1, -T, y1), P(d1, 0, y1), Z, Z1, Z1, Z, [c0, c0, c1, c1], [ex, 0, ez]);
+      }
+    }
+    s += len;
+  }
+
+  // gulvet: et lag aske
+  const tris = THREE.ShapeUtils.triangulateShape(pts.map((p) => new THREE.Vector2(p.x, p.z)), []);
+  for (const t of tris) {
+    const V = t.map((i) => [pts[i].x, 0.08, pts[i].z]);
+    A.tri(V[0], V[1], V[2], [V[0][0] / 3, V[0][2] / 3], [V[1][0] / 3, V[1][2] / 3], [V[2][0] / 3, V[2][2] / 3], ASH, up);
+  }
+  // murbrokker, nedstyrtede tagsten og forkullede bjælker
+  const bb = polyBounds(ring), ang = Math.atan2(box.uz, box.ux);
+  const inside = () => {
+    for (let k = 0; k < 12; k++) { const x = bb.x0 + rand() * (bb.x1 - bb.x0), z = bb.z0 + rand() * (bb.z1 - bb.z0); if (pointInPoly(ring, x, z)) return [x, z]; }
+    return [box.cx, box.cz];
+  };
+  const tile = o.roofCol.clone().multiplyScalar(0.35).lerp(SOOT, 0.4), brick = o.wallCol.clone().multiplyScalar(0.3).lerp(SOOT, 0.4);
+  const pal = [SOOT, ASH, tile, brick, SOOT];
+  const nr = Math.min(70, Math.round(area / 4));
+  for (let k = 0; k < nr; k++) {
+    const [x, z] = inside(), big = rand() < 0.25;
+    A.box(x, z, -0.1 + rand() * 0.25, (big ? 1.6 : 0.5) + rand() * 1.4, 0.4 + rand() * (big ? 1.6 : 0.8), 0.15 + rand() * (big ? 0.9 : 0.45), ang + rand() * 6.28, pal[(rand() * pal.length) | 0], (rand() - 0.5) * 0.5);
+  }
+  const nb = Math.min(14, 3 + Math.round(area / 20));
+  for (let k = 0; k < nb; k++) {
+    const [x, z] = inside(), a = rand() * 6.28, l = 2.5 + rand() * Math.min(5, Math.max(box.hu, box.hv));
+    const lean = rand() < 0.55;
+    const tx = x + Math.cos(a) * l, tz = z + Math.sin(a) * l;
+    const top = lean ? Math.min(H * 0.8, 0.8 + rand() * H * 0.6) : 0.2 + rand() * 0.3;
+    const end = pointInPoly(ring, tx, tz) ? [tx, top, tz] : [x + Math.cos(a) * l * 0.5, top, z + Math.sin(a) * l * 0.5];
+    A.beam([x, 0.15 + rand() * 0.2, z], end, 0.2 + rand() * 0.12, SOOT);
+  }
+}
+
+// Gør et hus sort, mens det brænder (k = 0..1). Virker direkte på de sammenlagte net i husets flise.
+const SOOT_LIN = [0.012, 0.01, 0.009];
+export function charBuilding(b, k) {
+  b.char = k;
+  if (!b.refs) return;
+  for (const r of b.refs) {
+    const arr = r.attr.array;
+    if (!r.orig) r.orig = arr.slice(r.s, r.e);
+    for (let i = 0; i < r.orig.length; i++) arr[r.s + i] = r.orig[i] + (SOOT_LIN[i % 3] - r.orig[i]) * k;
+    r.attr.clearUpdateRanges(); r.attr.addUpdateRange(r.s, r.e - r.s); r.attr.needsUpdate = true;
+  }
+}
+
+// Bygger alle bygninger i én flise som sammenlagte net (vægge med vinduer, glatte flader, tage og ruiner).
 export function buildTileBuildings(list, mats) {
-  const acc = { win: new Acc(), plain: new Acc(), roof: new Acc() };
+  const acc = { win: new Acc(), plain: new Acc(), roof: new Acc(), ruin: new Acc() };
+  const spans = [];
   for (const b of list) {
     const { p: ring, o, box, area } = b;
     const rand = rng(b.seed);
     const tone = (hex, vary) => { const c = new THREE.Color(hex), f = 1 + (rand() - 0.5) * 2 * vary; c.r *= f; c.g *= f; c.b *= f; return c; };
+    if (b.ruin) {
+      buildRuin(acc.ruin, b, rng(b.seed * 7 + 3));
+      // skorstenen står tilbage, sort af sod
+      if (o.gabled && o.windows && area > 60 && rand() < 0.8) {
+        const du = (rand() - 0.5) * box.hu * 1.2, dv = (rand() - 0.5) * box.hv * 0.5;
+        const x = box.cx + box.ux * du + box.vx * dv, z = box.cz + box.uz * du + box.vz * dv;
+        if (pointInPoly(ring, x, z)) acc.ruin.box(x, z, 0, 0.75, 0.6, o.wallH + o.roofH * (1 - Math.abs(dv) / box.hv) + 0.85, Math.atan2(box.uz, box.ux), tone('#2a1c17', 0.1));
+      }
+      b.refs = null;
+      continue;
+    }
+    const start = { win: acc.win.col.length, plain: acc.plain.col.length, roof: acc.roof.col.length };
     buildOne(acc, ring, o, box);
 
     // Skorsten på beboelseshuse
@@ -317,8 +491,14 @@ export function buildTileBuildings(list, mats) {
         i++;
       }
     }
+    spans.push([b, start, { win: acc.win.col.length, plain: acc.plain.col.length, roof: acc.roof.col.length }]);
   }
-  const group = new THREE.Group();
-  for (const k of ['win', 'plain', 'roof']) if (acc[k].pos.length) group.add(acc[k].mesh(mats[k]));
+  const group = new THREE.Group(), meshes = {};
+  for (const k of ['win', 'plain', 'roof', 'ruin']) if (acc[k].pos.length) group.add((meshes[k] = acc[k].mesh(mats[k])));
+  for (const [b, s0, s1] of spans) {
+    b.refs = [];
+    for (const k of ['win', 'plain', 'roof']) if (s1[k] > s0[k]) b.refs.push({ attr: meshes[k].geometry.getAttribute('color'), s: s0[k], e: s1[k] });
+    if (b.char) charBuilding(b, b.char);
+  }
   return group;
 }

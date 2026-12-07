@@ -2,7 +2,8 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { clamp, smoothstep, pointInPoly, polyBounds } from './util.js';
-import { windowSlots } from './buildings.js';
+import { windowSlots, charBuilding } from './buildings.js';
+import { createFire, FLAME, SMOKE, EMBER } from './fire.js';
 import { PALETTES, poseRig } from './soldier.js';
 
 const SCALE = 1.5;
@@ -459,7 +460,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
       arr.push(b);
     }
   }
-  const topOf = (b) => b.o.wallH + (b.o.gabled ? b.o.roofH : 0);
+  const topOf = (b) => (b.ruin ? b.o.wallH * 0.6 : b.o.wallH + (b.o.gabled ? b.o.roofH : 0));   // en ruin har intet tag
   function buildingAt(x, z, y) {
     const arr = houseCells.get(hkey(Math.floor(x / HC), Math.floor(z / HC)));
     if (arr) for (const b of arr) if (y <= topOf(b) && pointInPoly(b.p, x, z)) return b;
@@ -704,12 +705,12 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
   }
   let craterN = 0;
   // Huset bryder i brand: alle derinde flygter ud, og ingen kan gå ind
-  function ignite(b) {
+  function ignite(b, t0 = 0) {
     if (b.fire || b.burnt) return;
-    const glowS = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow, color: '#ff7a1f', transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
-    glowS.position.set(b.box.cx, topOf(b) + 1, b.box.cz);
+    const glowS = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow, color: '#ff6a1a', transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }));
+    glowS.position.set(b.box.cx, topOf(b) * 0.7, b.box.cz);
     scene.add(glowS);
-    b.fire = { t: 0, glow: glowS, size: Math.max(8, Math.min(40, Math.max(b.box.hu, b.box.hv) * 2.2)), bb: polyBounds(b.p), emit: 0 };
+    b.fire = { t: t0, glow: glowS, size: Math.max(8, Math.min(40, Math.max(b.box.hu, b.box.hv) * 2.2)), bb: polyBounds(b.p), emit: [0, 0, 0, 0] };
     burning.push(b);
     state.fires++;
     for (const u of units) {
@@ -725,26 +726,80 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
       addShock(u, 0.3);
     }
   }
-  // Flammer og røg: egne partikler, så brande ikke tager pladsen fra mundingsglimt
-  const fx = [];
-  function spark(x, y, z, color, size, life, vy, additive) {
-    let p = fx.find((p) => !p.s.visible && p.additive === additive);
-    if (!p) {
-      if (fx.length > 260) return;
-      const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow, transparent: true, depthWrite: false, blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending, toneMapped: !additive }));
-      scene.add(s);
-      p = { s, additive };
-      fx.push(p);
-    }
-    p.s.material.color.set(color);
-    p.s.position.set(x, y, z);
-    p.s.visible = true;
-    p.t = 0; p.life = life; p.size = size; p.vy = vy;
-  }
-  const FLAME = ['#ffb347', '#ff7a1f', '#ffd27a', '#ff5a1f'];
+  // Flammer, røg og gnister tegnes af fire.js. To flakkende lys kastes fra de nærmeste brande.
+  const fire = createFire(scene);
+  const fireLights = [0, 1].map(() => { const l = new THREE.PointLight('#ff7a2a', 0, 90, 2); scene.add(l); return l; });
+  const COLLAPSE = 0.55;          // så langt inde i branden styrter taget sammen
   function inHouse(b, bb) {
     for (let i = 0; i < 5; i++) { const x = bb.x0 + rand() * (bb.x1 - bb.x0), z = bb.z0 + rand() * (bb.z1 - bb.z0); if (pointInPoly(b.p, x, z)) return [x, z]; }
     return [b.box.cx, b.box.cz];
+  }
+  // tagets højde over et punkt i huset
+  function roofAt(b, x, z) {
+    const { o, box } = b;
+    if (!o.gabled) return o.wallH + (o.parapet || 0);
+    const v = (x - box.cx) * box.vx + (z - box.cz) * box.vz;
+    return o.wallH + o.roofH * Math.max(0, 1 - Math.abs(v) / Math.max(box.hv, 0.01));
+  }
+  const SMOKE_BLACK = [0.022, 0.02, 0.019], SMOKE_GREY = [0.075, 0.07, 0.066], DUST = [0.16, 0.135, 0.11], EMBER_COL = [1, 0.42, 0.08];
+  // Taget styrter sammen: huset bliver til en ruin, og en sky af gnister og støv står op
+  function collapse(b) {
+    b.ruin = true;
+    charBuilding(b, 1);
+    world.rebuildBuilding(b);
+    const f = b.fire, top = b.o.wallH;
+    for (let i = 0; i < 50; i++) {
+      const [x, z] = inHouse(b, f.bb);
+      fire.emit(EMBER, x, top * (0.4 + rand() * 0.6), z, { w: 0.3 + rand() * 0.3, life: 1.5 + rand() * 2, vx: (rand() - 0.5) * 9, vy: 6 + rand() * 12, vz: (rand() - 0.5) * 9, col: EMBER_COL });
+    }
+    for (let i = 0; i < 16; i++) {
+      const [x, z] = inHouse(b, f.bb), dx = x - b.box.cx, dz = z - b.box.cz, d = Math.hypot(dx, dz) || 1;
+      fire.emit(SMOKE, x, 1 + rand() * 2, z, { w: 5 + rand() * 4, grow: 2.2, life: 4 + rand() * 3, vx: (dx / d) * 5, vy: 1.5 + rand() * 2, vz: (dz / d) * 5, col: DUST, k: 0.8 });
+    }
+    for (let i = 0; i < 18; i++) {
+      const [x, z] = inHouse(b, f.bb);
+      fire.emit(FLAME, x, 0.3, z, { w: 3 + rand() * 3, h: 9 + rand() * 6, life: 0.8 + rand() * 0.6, vy: 3 + rand() * 3 });
+    }
+  }
+  function burnFx(b, dt) {
+    const f = b.fire, o = b.o, k = Math.min(1, f.t / 6) * Math.min(1, (MORTAR.burn - f.t) / 10);
+    const ruin = !!b.ruin, scale = Math.sqrt(Math.max(1, b.area) / 90), e = f.emit;
+    const top = ruin ? o.wallH * 0.5 : topOf(b);
+    // flammetunger fra tag og loft, efter sammenstyrtningen fra bunden af ruinen
+    e[0] += dt * (8 + 9 * scale) * k * (ruin ? 0.8 : 1);
+    while (e[0] >= 1) {
+      e[0]--;
+      const [x, z] = inHouse(b, f.bb);
+      const y = ruin ? rand() * o.wallH * 0.35 : roofAt(b, x, z) - 0.6 - rand() * 0.8;
+      const w = (3.2 + rand() * 3) * Math.min(1.6, 0.75 + scale * 0.35) * (0.55 + 0.45 * k) * (ruin ? 0.7 : 1);
+      fire.emit(FLAME, x, y, z, { w, h: w * (1.5 + rand() * 0.9), life: 0.8 + rand() * 0.7, vy: 1.2 + rand() * 2 });
+    }
+    // flammer der slår ud af vinduerne
+    const slots = slotsOf(b);
+    if (!ruin && slots.length && f.t > 3) {
+      e[1] += dt * slots.length * 0.9 * k;
+      while (e[1] >= 1) {
+        e[1]--;
+        const s = slots[(rand() * slots.length) | 0];
+        fire.emit(FLAME, s.wx + s.nx * 0.2, s.y - s.h * 0.45, s.wz + s.nz * 0.2, { w: s.w * (0.8 + rand() * 0.5), h: 2.6 + rand() * 1.6, life: 0.6 + rand() * 0.5, vx: s.nx * 1.2, vy: 1.6 + rand(), vz: s.nz * 1.2, drag: 1.5 });
+      }
+    }
+    // tyk, sort røg der bliver grå, når ilden dør ud
+    const late = Math.max(0, (f.t - MORTAR.burn * 0.75) / (MORTAR.burn * 0.25));
+    e[2] += dt * (2.2 + 2.6 * scale) * Math.max(0.3, k);
+    while (e[2] >= 1) {
+      e[2]--;
+      const [x, z] = inHouse(b, f.bb), w = (5 + rand() * 4) * Math.min(1.8, 0.8 + scale * 0.3);
+      const c = SMOKE_BLACK.map((v, i) => v + (SMOKE_GREY[i] - v) * late);
+      fire.emit(SMOKE, x, top + 1 + rand() * 2, z, { w, grow: 3.2, life: 8 + rand() * 4, vy: 4 + rand() * 3, col: c, k: 0.9 - 0.3 * late });
+    }
+    // gnister
+    e[3] += dt * (3 + 3 * scale) * k;
+    while (e[3] >= 1) {
+      e[3]--;
+      const [x, z] = inHouse(b, f.bb);
+      fire.emit(EMBER, x, top, z, { w: 0.22 + rand() * 0.2, life: 1.5 + rand() * 2, vx: (rand() - 0.5) * 2, vy: 4 + rand() * 6, vz: (rand() - 0.5) * 2, col: EMBER_COL });
+    }
   }
   function updateFire(dt, camDist, camX, camZ) {
     for (let i = shells.length - 1; i >= 0; i--) {
@@ -758,18 +813,13 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
       const b = burning[i], f = b.fire;
       f.t += dt;
       const k = Math.min(1, f.t / 6) * Math.min(1, (MORTAR.burn - f.t) / 10);      // blusser op, brænder, dør ud
-      f.glow.scale.setScalar(f.size * (0.8 + 0.25 * Math.sin(now * 9) + 0.15 * Math.sin(now * 23)) * Math.max(0.2, k));
-      f.glow.material.opacity = 0.75 * k;
-      if (Math.abs(b.box.cx - camX) < near && Math.abs(b.box.cz - camZ) < near) {
-        f.emit += dt * (10 + f.size * 0.9) * Math.max(0.15, k);
-        const top = topOf(b);
-        while (f.emit >= 1) {
-          f.emit -= 1;
-          const [x, z] = inHouse(b, f.bb);
-          if (rand() < 0.72) spark(x, top * (0.55 + rand() * 0.5), z, FLAME[(rand() * 4) | 0], 3.5 + rand() * 4.5, 0.5 + rand() * 0.5, 3 + rand() * 3, true);
-          else spark(x, top + 1 + rand() * 2, z, '#262422', 7 + rand() * 6, 2.6 + rand() * 1.4, 4 + rand() * 2, false);
-        }
-      }
+      f.glow.scale.setScalar(f.size * 1.1 * (0.85 + 0.12 * Math.sin(now * 9 + i) + 0.08 * Math.sin(now * 23)) * Math.max(0.2, k));
+      f.glow.material.opacity = 0.32 * k;
+      // huset sværtes langsomt, og ved sammenstyrtningen er det helt sort
+      const ch = Math.min(1, f.t / (MORTAR.burn * COLLAPSE));
+      if (!b.ruin && ch - (b.char || 0) > 0.02) charBuilding(b, ch);
+      if (!b.ruin && f.t >= MORTAR.burn * COLLAPSE) { collapse(b); f.glow.position.y = b.o.wallH * 0.4; }
+      if (Math.abs(b.box.cx - camX) < near && Math.abs(b.box.cz - camZ) < near) burnFx(b, dt);
       if (f.t >= MORTAR.burn) {
         scene.remove(f.glow); f.glow.material.dispose();
         b.fire = null; b.burnt = true;
@@ -779,21 +829,23 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
         scene.add(b.soot);
       }
     }
-    // udbrændte huse ryger svagt resten af slaget
+    // lys fra de to brande nærmest kameraet
+    const lit = burning.slice().sort((p, q) => Math.hypot(p.box.cx - camX, p.box.cz - camZ) - Math.hypot(q.box.cx - camX, q.box.cz - camZ));
+    fireLights.forEach((l, j) => {
+      const b = lit[j];
+      if (!b) { l.intensity = 0; return; }
+      const f = b.fire, k = Math.min(1, f.t / 6) * Math.min(1, (MORTAR.burn - f.t) / 10);
+      l.position.set(b.box.cx, topOf(b) + 7, b.box.cz);
+      l.intensity = (110 + 4 * f.size) * k * (0.8 + 0.14 * Math.sin(now * 11 + j * 2) + 0.08 * Math.sin(now * 29));
+    });
+    // udbrændte ruiner ryger svagt resten af slaget
     for (const b of burnt) {
-      if (Math.abs(b.box.cx - camX) > near || Math.abs(b.box.cz - camZ) > near || rand() > dt * 1.4) continue;
+      if (Math.abs(b.box.cx - camX) > near || Math.abs(b.box.cz - camZ) > near || rand() > dt * 1.6) continue;
       const [x, z] = inHouse(b, b.bb || (b.bb = polyBounds(b.p)));
-      spark(x, topOf(b) + 0.5, z, '#3a3835', 6 + rand() * 4, 3.5, 2.5, false);
+      fire.emit(SMOKE, x, 1 + rand() * 2, z, { w: 3 + rand() * 3, grow: 2.5, life: 7 + rand() * 3, vy: 1.8 + rand(), col: SMOKE_GREY, k: 0.45 });
+      if (rand() < 0.3) fire.emit(EMBER, x, 0.5, z, { w: 0.2, life: 1 + rand(), vy: 1 + rand() * 2, col: EMBER_COL });
     }
-    for (const p of fx) {
-      if (!p.s.visible) continue;
-      p.t += dt;
-      const k = p.t / p.life;
-      if (k >= 1) { p.s.visible = false; continue; }
-      p.s.position.y += p.vy * dt;
-      p.s.scale.setScalar(p.size * (p.additive ? 1 - 0.5 * k : 0.6 + k));
-      p.s.material.opacity = (p.additive ? 0.9 : 0.5) * (1 - k);
-    }
+    fire.update(dt, now);
   }
 
   // Fjendens fremrykning: grupperne marcherer mod din styrke, standser og kæmper ved kontakt
@@ -1158,5 +1210,5 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     u.marker.visible = false;
   }
 
-  return { units, update, order, garrison, pickBuilding, aim, fireMission, face, setSelected, setStance, setHold, setGroup, setModel, state, start };
+  return { units, update, order, garrison, pickBuilding, aim, fireMission, ignite, face, setSelected, setStance, setHold, setGroup, setModel, state, start };
 }

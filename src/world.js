@@ -155,7 +155,7 @@ export function createWorld(scene, data, M, renderer, rand) {
   for (const b of buildings) {
     bin(polyBounds(b.p), 'buildings', b);
     const t = tiles[Math.floor((b.box.cz - M.z0) / T) * M.nx + Math.floor((b.box.cx - M.x0) / T)];
-    if (t) t.own.push(b);
+    if (t) { t.own.push(b); b.tile = t; }
   }
   for (let i = 0; i < data.trees.length; i += 2) {
     const t = tiles[Math.floor((data.trees[i + 1] - M.z0) / T) * M.nx + Math.floor((data.trees[i] - M.x0) / T)];
@@ -261,7 +261,8 @@ export function createWorld(scene, data, M, renderer, rand) {
   }
   function buildContent(t) {
     const g = new THREE.Group();
-    g.add(buildTileBuildings(t.own, mats));
+    g.userData.bld = buildTileBuildings(t.own, mats);
+    g.add(g.userData.bld);
     const scenery = meshTileScenery(plan(t), assets);
     scenery.visible = sceneryOn;
     g.add(scenery);
@@ -269,6 +270,17 @@ export function createWorld(scene, data, M, renderer, rand) {
     t.content = g;
     contentGroup.add(g);
     contentCount++;
+  }
+
+  // Et hus har skiftet udseende (fx brændt ned til en ruin): byg husene i dets flise igen
+  function rebuildBuilding(b) {
+    const t = b.tile;
+    if (!t || !t.content) return;
+    const old = t.content.userData.bld;
+    t.content.remove(old);
+    old.traverse((o) => { if (o.isMesh) o.geometry.dispose(); });
+    t.content.userData.bld = buildTileBuildings(t.own, mats);
+    t.content.add(t.content.userData.bld);
   }
 
   let frame = 0;
@@ -331,7 +343,7 @@ export function createWorld(scene, data, M, renderer, rand) {
   }
 
   return {
-    update, buildings, tiles: list, coverToward,
+    update, buildings, tiles: list, coverToward, rebuildBuilding,
     stats: () => ({ tiles: list.length, ground: list.filter((t) => t.ground).length, content: contentCount, groundMPx: Math.round(groundPixels / 1e6) }),
   };
 }
