@@ -1,5 +1,6 @@
 // Soldater: modeller, bevægelse, formationer, simpel ildkamp og effekter.
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { clamp, smoothstep } from './util.js';
 import { PALETTES, poseRig } from './soldier.js';
 
@@ -94,6 +95,13 @@ function glowTexture() {
 export function createUnits(scene, nav, data, rand, map, world, counts = { player: 100, enemy: 100 }) {
   const units = [];
   const ringGeo = new THREE.RingGeometry(0.62, 0.8, 28).rotateX(-Math.PI / 2);
+  // Våbenmærke på ringen, så tunge våben kan findes i mængden:
+  // maskingevær = tre brede gulgrønne buer, finskytte = fire lilla streger som et sigtekorn. Riffel har ingen.
+  const ROLE_MARK = {
+    mg: { color: '#d4ff3a', geo: mergeGeometries([0, 1, 2].map((i) => new THREE.RingGeometry(0.5, 0.95, 10, 1, i * 2.094 + 0.35, 1.35))).rotateX(-Math.PI / 2) },
+    sniper: { color: '#e07bff', geo: mergeGeometries([0, 1, 2, 3].map((i) => new THREE.PlaneGeometry(0.34, 0.8).translate(0, 0.8, 0).rotateZ(i * Math.PI / 2))).rotateX(-Math.PI / 2) },
+  };
+  for (const k in ROLE_MARK) ROLE_MARK[k].mat = new THREE.MeshBasicMaterial({ color: ROLE_MARK[k].color, transparent: true, opacity: 0.95, depthWrite: false, toneMapped: false });
   const M = {};
   for (const [k, t] of Object.entries(TEAMS)) M[k] = { accentHex: t.accent, tex: new Map() };
   // markørbilleder laves efterhånden, som der bliver brug for dem (rolle, valgt, gruppetal)
@@ -120,6 +128,12 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     ring.position.y = 0.12;
     ring.renderOrder = 2;
     g.add(ring);
+    if (ROLE_MARK[role]) {
+      const mark = new THREE.Mesh(ROLE_MARK[role].geo, ROLE_MARK[role].mat);
+      mark.position.y = 0.02;
+      mark.renderOrder = 3;
+      ring.add(mark);      // følger ringen: større når soldaten er valgt, væk når han falder
+    }
     const marker = new THREE.Sprite(new THREE.SpriteMaterial({ map: null, sizeAttenuation: false, depthTest: false, transparent: true, opacity: 0 }));
     marker.scale.setScalar(0.017);
     marker.position.y = 3.2;
