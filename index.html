@@ -47,6 +47,11 @@
   #compose div { display: flex; gap: 6px; margin-top: 8px; }
   #compose button { cursor: pointer; padding: 4px 14px; }
   #compose button[data-ok] { background: #8dc4ff; border-color: #8dc4ff; color: #10151a; }
+  #setup { top: 70px; left: 14px; display: flex; gap: 10px; align-items: center; }
+  #setup label { display: flex; gap: 6px; align-items: center; color: #c3ccd4; }
+  #setup input { width: 52px; font: inherit; color: #e8ecef; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 5px; padding: 3px 6px; }
+  #setup button { font: inherit; cursor: pointer; color: #10151a; background: #8dc4ff; border: 1px solid #8dc4ff; border-radius: 5px; padding: 4px 12px; }
+  #setup button:hover { background: #b0d6ff; }
   #combat { top: 14px; }
   #fog { top: 58px; }
   #combat.off, #fog.off { color: #9aa7b2; }
@@ -62,6 +67,7 @@
 <div id="vignette"></div>
 <div id="selbox"></div>
 <div id="title" class="panel"><b>Brøndby Kommune</b><span>hele kommunen · prototype</span></div>
+<div id="setup" class="panel"><label>Egne soldater <input id="nOwn" type="number" min="1" max="300"></label><label>Fjender <input id="nFoe" type="number" min="1" max="300"></label><button id="restart">Start forfra</button></div>
 <button id="combat" class="panel">Ildkamp: til</button>
 <button id="fog" class="panel">Skjulte fjender: til</button>
 <button id="pause" class="panel off">Pause: fra</button>

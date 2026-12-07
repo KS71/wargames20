@@ -91,7 +91,7 @@ function glowTexture() {
   return new THREE.CanvasTexture(c);
 }
 
-export function createUnits(scene, nav, data, rand, map, world) {
+export function createUnits(scene, nav, data, rand, map, world, counts = { player: 100, enemy: 100 }) {
   const units = [];
   const ringGeo = new THREE.RingGeometry(0.62, 0.8, 28).rotateX(-Math.PI / 2);
   const M = {};
@@ -177,18 +177,20 @@ export function createUnits(scene, nav, data, rand, map, world) {
   }
   let start = [0, 0], bd = Infinity;
   for (const v of verts) { const d = Math.hypot(v[0], v[1] - 40); if (d < bd) { bd = d; start = v; } }
+  // fjenderne står i grupper á 4; antallet af grupper følger det valgte antal fjender
+  const squads = Math.min(Math.ceil(counts.enemy / 4), 60);
   const spots = [];
   for (let i = verts.length - 1; i > 0; i--) { const j = (rand() * (i + 1)) | 0; [verts[i], verts[j]] = [verts[j], verts[i]]; }
   for (const v of verts) {
-    if (spots.length >= 3) break;
+    if (spots.length >= Math.min(3, squads)) break;
     const d = Math.hypot(v[0] - start[0], v[1] - start[1]);
     if (d < 210 || d > 400) continue;
     if (spots.some((s) => Math.hypot(s[0] - v[0], s[1] - v[1]) < 230)) continue;
     spots.push(v);
   }
   // 25 fjendegrupper á 4 = 100 fjender. Afstanden mellem grupperne mindskes, indtil der er plads til alle.
-  for (let gap = 900; spots.length < 25 && gap >= 100; gap *= 0.75) for (const v of verts) {
-    if (spots.length >= 25) break;
+  for (let gap = 900; spots.length < squads && gap >= 100; gap *= 0.75) for (const v of verts) {
+    if (spots.length >= squads) break;
     if (Math.hypot(v[0] - start[0], v[1] - start[1]) < 600 || !map.inKommune(v[0], v[1])) continue;
     if (spots.some((s) => Math.hypot(s[0] - v[0], s[1] - v[1]) < gap)) continue;
     spots.push(v);
@@ -202,9 +204,14 @@ export function createUnits(scene, nav, data, rand, map, world) {
     });
   };
   // dit kompagni: 100 mand, samme fordeling som før (2/3 riffel, 1/6 maskingevær, 1/6 finskytte)
-  const playerRoles = Array.from({ length: 100 }, (_, i) => (i % 6 === 4 ? 'mg' : i % 6 === 5 ? 'sniper' : 'rifle'));
+  const playerRoles = Array.from({ length: counts.player }, (_, i) => (i % 6 === 4 ? 'mg' : i % 6 === 5 ? 'sniper' : 'rifle'));
   squad('player', start, playerRoles, 10, Math.PI);
-  spots.forEach((s, i) => squad('enemy', s, i % 3 === 2 ? ['rifle', 'rifle', 'sniper', 'mg'] : ['rifle', 'rifle', 'rifle', 'mg'], 2, Math.atan2(start[0] - s[0], start[1] - s[1])));
+  // fordel fjenderne ligeligt på grupperne (er der ikke plads til alle grupper, bliver de enkelte grupper større)
+  spots.forEach((s, i) => {
+    const size = Math.floor(counts.enemy / spots.length) + (i < counts.enemy % spots.length ? 1 : 0);
+    const base = i % 3 === 2 ? ['rifle', 'rifle', 'sniper', 'mg'] : ['rifle', 'rifle', 'rifle', 'mg'];
+    squad('enemy', s, Array.from({ length: size }, (_, k) => base[k % 4]), 2, Math.atan2(start[0] - s[0], start[1] - s[1]));
+  });
 
   // Effekter
   const glow = glowTexture();

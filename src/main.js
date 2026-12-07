@@ -46,7 +46,24 @@ slab.position.set(M.cx, -30.6, M.cz);
 scene.add(slab);
 
 const nav = buildNav(M, data, world.buildings);
-const army = createUnits(scene, nav, data, rand, M, world);
+// Styrkerne vælges i panelet øverst; "Start forfra" genindlæser siden med de valgte tal
+const count = (key, def) => { const v = parseInt(params.get(key) ?? ''); return Number.isFinite(v) ? clamp(v, 1, 300) : def; };
+const counts = { player: count('egne', 100), enemy: count('fjender', 100) };
+const army = createUnits(scene, nav, data, rand, M, world, counts);
+{
+  const el = document.getElementById('setup'), own = document.getElementById('nOwn'), foe = document.getElementById('nFoe');
+  own.value = counts.player; foe.value = counts.enemy;
+  const restart = () => {
+    const q = new URLSearchParams(location.search);
+    q.set('egne', clamp(parseInt(own.value) || counts.player, 1, 300));
+    q.set('fjender', clamp(parseInt(foe.value) || counts.enemy, 1, 300));
+    location.search = q.toString();
+  };
+  document.getElementById('restart').addEventListener('click', restart);
+  // tasterne må ikke nå spillets genveje (tal vælger grupper, WASD flytter kortet), mens man skriver
+  el.addEventListener('keydown', (e) => { if (e.code === 'Enter') restart(); e.stopPropagation(); });
+  el.addEventListener('keyup', (e) => e.stopPropagation());
+}
 const players = army.units.filter((u) => u.team === 'player');
 const stats = { buildings: world.buildings.length, ...nav.stats() };
 
