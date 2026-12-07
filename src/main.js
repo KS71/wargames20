@@ -532,6 +532,13 @@ if (params.has('auto')) {
 }
 // afprøvning: ?blasts=6 slår granater ned omkring kameraets midte (cam.x, cam.z)
 if (params.has('blasts')) setTimeout(() => { for (let i = 0; i < +params.get('blasts'); i++) army.explode(cam.x + (Math.random() - 0.5) * 50, cam.z + (Math.random() - 0.5) * 50); }, 300);
+// afprøvning: ?swap=1 lader to halvdele af styrken bytte plads tværs gennem hinanden
+if (params.has('swap')) setTimeout(() => {
+  const ps = players.filter((u) => u.role !== 'mortar'), h = ps.length >> 1, A = ps.slice(0, h), B = ps.slice(h);
+  const c = (l) => [l.reduce((s, u) => s + u.x, 0) / l.length, l.reduce((s, u) => s + u.z, 0) / l.length];
+  const ca = c(A), cb = c(B), d = +params.get('swap');
+  army.order(A, cb[0] + d, cb[1]); army.order(B, ca[0] - d, ca[1]);
+}, 300);
 let testHouse = null;
 if (params.has('house')) {
   // afprøvning: send alle ind i det nærmeste hus med vinduer
@@ -565,7 +572,7 @@ if (params.has('debug')) {
       shadowMap: !!sun.shadow.map, mapSize: sun.shadow.map ? [sun.shadow.map.width, sun.shadow.map.height] : null,
       sunPos: sun.position.toArray().map(Math.round), target: sun.target.position.toArray().map(Math.round),
       ext: shadowExt, calls: renderer.info.render.calls, tris: renderer.info.render.triangles, world: world.stats(), title: document.title,
-      fireLog, house: testHouse && { fire: !!testHouse.fire, burnt: !!testHouse.burnt, t: testHouse.fire && testHouse.fire.t, char: testHouse.char, ruin: !!testHouse.ruin, refs: testHouse.refs && testHouse.refs.length }, housed: players.filter((u) => u.in).length, shellsLeft: army.units.filter((u) => u.role === 'mortar').reduce((a, u) => a + u.ammo, 0), entering: players.filter((u) => u.enter).length, simMs, foe: (() => { const f = army.units.filter((u) => u.team === 'enemy' && u.alive); return { alive: f.length, z: Math.round(f.reduce((a, u) => a + u.z, 0) / (f.length || 1)), moving: f.filter((u) => u.path).length, fighting: f.filter((u) => u.target).length }; })(), state: army.state, broken: army.units.filter((u) => u.broken).length, shocked: army.units.filter((u) => u.alive && u.shock > 0.3).length, ghosts: army.units.filter((u) => u.ghost && u.ghost.visible).length, alive: army.units.filter((u) => u.alive).length, aliveP: players.filter((u) => u.alive).length, pos: players.map((u) => [Math.round(u.x), Math.round(u.z), u.path ? 1 : 0].join('/')).join(' '), firstPlayer: [players[0].x, players[0].z].map(Math.round), start: army.start,
+      moving: players.filter((u) => u.path).length, fireLog, house: testHouse && { fire: !!testHouse.fire, burnt: !!testHouse.burnt, t: testHouse.fire && testHouse.fire.t, char: testHouse.char, ruin: !!testHouse.ruin, refs: testHouse.refs && testHouse.refs.length }, housed: players.filter((u) => u.in).length, shellsLeft: army.units.filter((u) => u.role === 'mortar').reduce((a, u) => a + u.ammo, 0), entering: players.filter((u) => u.enter).length, simMs, foe: (() => { const f = army.units.filter((u) => u.team === 'enemy' && u.alive); return { alive: f.length, z: Math.round(f.reduce((a, u) => a + u.z, 0) / (f.length || 1)), moving: f.filter((u) => u.path).length, fighting: f.filter((u) => u.target).length }; })(), state: army.state, broken: army.units.filter((u) => u.broken).length, shocked: army.units.filter((u) => u.alive && u.shock > 0.3).length, ghosts: army.units.filter((u) => u.ghost && u.ghost.visible).length, alive: army.units.filter((u) => u.alive).length, aliveP: players.filter((u) => u.alive).length, pos: players.map((u) => [Math.round(u.x), Math.round(u.z), u.path ? 1 : 0].join('/')).join(' '), firstPlayer: [players[0].x, players[0].z].map(Math.round), start: army.start,
     });
     document.body.appendChild(el);
   }, parseFloat(params.get('debug')) || 1000);

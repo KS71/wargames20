@@ -940,8 +940,22 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
       u.posture = st;
       // bevægelse
       u.moving = false;
+      let step = 0;
       if (u.path) {
-        let step = (u.broken ? u.speed * 1.15 : wantStance === 2 ? CRAWL_SPEED : u.speed * (1 - 0.3 * u.supp)) * dt;
+        step = (u.broken ? u.speed * 1.15 : wantStance === 2 ? CRAWL_SPEED : u.speed * (1 - 0.3 * u.supp)) * dt;
+        // sidder soldaten fast i en klump? Tjek hvert sekund, om han er kommet frem, som han burde
+        if (!u.chk) u.chk = { x: u.x, z: u.z, want: 0, t: 0, n: 0 };
+        const c = u.chk;
+        c.want += step; c.t += dt;
+        if (c.t >= 1) {
+          if (Math.hypot(u.x - c.x, u.z - c.z) < c.want * 0.3) c.n++; else c.n = 0;
+          if (c.n >= 2) u.passT = now + 2.5;          // fast: gå igennem de andre et øjeblik
+          // stadig fast tæt på målet: pladsen er optaget, så bliv stående her
+          if (c.n >= 4 && Math.hypot(u.dest ? u.dest[0] - u.x : 0, u.dest ? u.dest[1] - u.z : 0) < 6 && !u.queue.length && !u.enter) { u.path = null; c.n = 0; }
+          c.x = u.x; c.z = u.z; c.want = 0; c.t = 0;
+        }
+      } else if (u.chk) u.chk.n = 0;
+      if (u.path) {
         while (u.path && step > 0) {
           const wp = u.path[u.pi];
           const dx = wp[0] - u.x, dz = wp[1] - u.z, d = Math.hypot(dx, dz);
@@ -1094,18 +1108,32 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
       a.kick *= Math.exp(-dt * 22);
       if (u.rig && Math.abs(u.x - camX) < poseRange && Math.abs(u.z - camZ) < poseRange) poseRig(u.rig, a);
     }
-    // hold lidt afstand til hinanden
+    // hold lidt afstand til hinanden. Den der står stille, viger for den der går,
+    // og to der mødes, træder begge til højre, så de ikke skubber hinanden lige tilbage.
+    const heading = (u) => {
+      if (!u.path || !u.moving) return null;
+      const wp = u.path[u.pi], dx = wp[0] - u.x, dz = wp[1] - u.z, d = Math.hypot(dx, dz);
+      return d > 1e-3 ? [dx / d, dz / d] : null;
+    };
     for (let i = 0; i < units.length; i++) {
       const a = units[i];
-      if (!a.alive || a.in) continue;
+      if (!a.alive || a.in || a.passT > now) continue;
+      const ha = heading(a);
       for (let j = i + 1; j < units.length; j++) {
         const b = units[j];
-        if (!b.alive || b.in) continue;
-        const dx = b.x - a.x, dz = b.z - a.z, d2 = dx * dx + dz * dz;
-        if (d2 > 1.7 || d2 < 1e-6) continue;
-        const d = Math.sqrt(d2), k = ((1.3 - d) / d) * 0.5 * Math.min(1, dt * 8);
+        if (!b.alive || b.in || b.passT > now) continue;
+        let dx = b.x - a.x, dz = b.z - a.z, d2 = dx * dx + dz * dz;
+        if (d2 > 1.7) continue;
+        if (d2 < 1e-6) { const r = rand() * 6.283; dx = Math.cos(r) * 0.01; dz = Math.sin(r) * 0.01; d2 = 1e-4; }   // står præcis samme sted
+        const d = Math.sqrt(d2), k = ((1.3 - d) / d) * Math.min(1, dt * 8);
         if (k <= 0) continue;
-        const ax = a.x - dx * k, az = a.z - dz * k, bx = b.x + dx * k, bz = b.z + dz * k;
+        const hb = heading(b);
+        const wa = ha && !hb ? 0.2 : !ha && hb ? 0.8 : 0.5;          // hvor stor en del af skubbet a tager
+        let ax = a.x - dx * k * wa, az = a.z - dz * k * wa, bx = b.x + dx * k * (1 - wa), bz = b.z + dz * k * (1 - wa);
+        // den anden står i vejen forude: gå udenom til højre
+        const side = 1.6 * dt;
+        if (ha && ha[0] * dx + ha[1] * dz > 0) { ax += ha[1] * side; az -= ha[0] * side; }
+        if (hb && -(hb[0] * dx + hb[1] * dz) > 0) { bx += hb[1] * side; bz -= hb[0] * side; }
         if (!nav.isBlocked(ax, az)) { a.x = ax; a.z = az; }
         if (!nav.isBlocked(bx, bz)) { b.x = bx; b.z = bz; }
       }
