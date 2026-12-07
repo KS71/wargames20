@@ -10,26 +10,7 @@
   #view canvas { cursor: crosshair; }
   #vignette { position: absolute; inset: 0; pointer-events: none; background: radial-gradient(ellipse at center, rgba(0,0,0,0) 55%, rgba(8,10,14,0.42) 100%); }
   .panel { position: absolute; background: rgba(16, 20, 25, 0.78); border: 1px solid rgba(255, 255, 255, 0.09); border-radius: 8px; padding: 9px 12px; backdrop-filter: blur(6px); user-select: none; }
-  #title { top: 14px; left: 14px; }
-  #title b { font-size: 15px; letter-spacing: 0.02em; }
-  #title span { display: block; color: #9aa7b2; font-size: 12px; }
-  #help { bottom: 14px; left: 14px; color: #c3ccd4; }
-  #help td { padding: 1px 0; }
-  #help td:first-child { color: #ffffff; padding-right: 14px; white-space: nowrap; }
   #sel { bottom: 14px; left: 50%; transform: translateX(-50%); font-size: 14px; white-space: nowrap; }
-  #stance { bottom: 62px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; padding: 6px; }
-  #stance button { font: inherit; color: #c3ccd4; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
-  #stance button:hover { background: rgba(255, 255, 255, 0.14); }
-  #stance button.on { color: #10151a; background: #8dc4ff; border-color: #8dc4ff; }
-  #stance .sep { width: 1px; background: rgba(255, 255, 255, 0.15); margin: 2px 4px; }
-  #stance #hold.on { color: #10151a; background: #ffd23d; border-color: #ffd23d; }
-  #stance kbd { opacity: 0.6; font: inherit; margin-right: 5px; }
-  #combat, #fog, #pause, #tempo { right: 14px; cursor: pointer; color: #ffd9a0; font: inherit; }
-  #pause { top: 102px; }
-  #pause.off, #tempo.off { color: #9aa7b2; }
-  #tempo { top: 146px; }
-  #tempo:hover { background: rgba(40, 48, 58, 0.9); }
-  #pause:hover { background: rgba(40, 48, 58, 0.9); }
   #groups { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; user-select: none; }
   #groups .chip { display: flex; align-items: center; gap: 7px; background: rgba(16, 20, 25, 0.78); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 7px; padding: 5px 8px; cursor: pointer; white-space: nowrap; }
   #groups .chip:hover { background: rgba(40, 48, 58, 0.9); }
@@ -49,54 +30,161 @@
   #compose div { display: flex; gap: 6px; margin-top: 8px; }
   #compose button { cursor: pointer; padding: 4px 14px; }
   #compose button[data-ok] { background: #8dc4ff; border-color: #8dc4ff; color: #10151a; }
-  #setup { top: 70px; left: 14px; display: flex; flex-wrap: wrap; max-width: 470px; gap: 8px 10px; align-items: center; }
-  #setup select { font: inherit; color: #e8ecef; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 5px; padding: 3px 6px; }
-  #setup option { color: #10151a; }
-  #setup label { display: flex; gap: 6px; align-items: center; color: #c3ccd4; }
-  #setup input { width: 52px; font: inherit; color: #e8ecef; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 5px; padding: 3px 6px; }
-  #setup button { font: inherit; cursor: pointer; color: #10151a; background: #8dc4ff; border: 1px solid #8dc4ff; border-radius: 5px; padding: 4px 12px; }
-  #setup button:hover { background: #b0d6ff; }
-  #combat { top: 14px; }
-  #fog { top: 58px; }
-  #combat.off, #fog.off { color: #9aa7b2; }
-  #combat:hover, #fog:hover { background: rgba(40, 48, 58, 0.9); }
   #osm { position: absolute; right: 8px; bottom: 6px; font-size: 11px; color: #8d99a4; }
   #osm a { color: inherit; }
   #selbox { position: absolute; display: none; border: 1px solid #bfe3ff; background: rgba(120, 190, 255, 0.14); pointer-events: none; }
-  #loading { position: absolute; inset: 0; display: grid; place-items: center; background: #171b20; font-size: 16px; color: #9aa7b2; }
+  :root { --own: #8dc4ff; --foe: #ff8f84; --dim: #9aa7b2; --line: rgba(255, 255, 255, 0.12); }
+  button { font: inherit; }
+  .ic { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .emblem { width: 30px; height: 30px; flex: none; }
+  kbd { font: 11px/1 "Segoe UI", system-ui, sans-serif; color: #dfe6ec; background: rgba(255, 255, 255, 0.09); border: 1px solid rgba(255, 255, 255, 0.16); border-bottom-width: 2px; border-radius: 4px; padding: 2px 5px; white-space: nowrap; }
+  #title { top: 14px; left: 14px; display: flex; gap: 10px; align-items: center; }
+  #title b { font-size: 15px; letter-spacing: 0.02em; }
+  #title span { display: block; color: var(--dim); font-size: 12px; }
+
+  /* Nyt slag */
+  #setup { top: 74px; left: 14px; padding: 0; width: max-content; max-width: calc(100vw - 28px); }
+  #setupToggle { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 12px; color: #e8ecef; background: none; border: 0; border-radius: 8px; cursor: pointer; }
+  #setupToggle:hover { background: rgba(255, 255, 255, 0.06); }
+  #setup .force { display: flex; align-items: center; gap: 4px; font-size: 14px; }
+  #setup .own { color: var(--own); } #setup .foe { color: var(--foe); }
+  #setup .vs, #setup .sum { color: var(--dim); font-size: 12px; }
+  #setup .open-lbl { margin-left: 8px; padding: 3px 10px; border: 1px solid var(--line); border-radius: 999px; color: #dfe6ec; }
+  #setup .open-lbl::after { content: " ▾"; }
+  #setup.open .open-lbl::after { content: " ▴"; }
+  #setupBody { display: none; padding: 4px 12px 12px; border-top: 1px solid var(--line); }
+  #setup.open #setupBody { display: block; }
+  #setup .forces { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+  #setup .side-card { border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; background: rgba(255, 255, 255, 0.03); }
+  #setup .side-card.own { border-color: rgba(141, 196, 255, 0.35); } #setup .side-card.foe { border-color: rgba(255, 143, 132, 0.35); }
+  #setup .head { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+  #setup .head span { color: #dfe6ec; }
+  #setup .stepper { display: flex; gap: 4px; margin: 7px 0 6px; }
+  #setup .stepper button { width: 28px; color: #e8ecef; background: rgba(255, 255, 255, 0.08); border: 1px solid var(--line); border-radius: 5px; cursor: pointer; font-size: 15px; line-height: 1; }
+  #setup .stepper button:hover { background: rgba(255, 255, 255, 0.16); }
+  #setup input[type=number] { flex: 1; min-width: 0; width: 64px; text-align: center; font: 600 17px/1.2 "Segoe UI", system-ui, sans-serif; color: #fff; background: rgba(0, 0, 0, 0.25); border: 1px solid var(--line); border-radius: 5px; padding: 3px 0; appearance: textfield; -moz-appearance: textfield; }
+  #setup input[type=number]::-webkit-inner-spin-button { display: none; }
+  #setup input[type=range] { display: block; width: 100%; margin: 0; }
+  #setup .own input[type=range] { accent-color: var(--own); } #setup .foe input[type=range] { accent-color: var(--foe); }
+  #setup .row2 { display: grid; grid-template-columns: auto 1fr; gap: 14px; margin-top: 12px; }
+  #setup .cap { color: var(--dim); font-size: 12px; margin-bottom: 5px; }
+  #setup .mapbox .cap:last-child { margin: 5px 0 0; color: #dfe6ec; text-align: center; }
+  #minimap svg { display: block; width: 118px; height: auto; }
+  #minimap .land { fill: rgba(255, 255, 255, 0.07); stroke: rgba(255, 255, 255, 0.45); stroke-width: 60; stroke-linejoin: round; }
+  #minimap .half { fill: transparent; cursor: pointer; }
+  #minimap .half:hover { fill: rgba(141, 196, 255, 0.12); }
+  #minimap .half.on { fill: rgba(141, 196, 255, 0.16); }
+  #minimap text { fill: var(--dim); font: 600 620px "Segoe UI", system-ui, sans-serif; pointer-events: none; }
+  #minimap .dot, #minimap .march, #minimap .guard { pointer-events: none; }
+  #setup .modes { display: flex; flex-direction: column; gap: 6px; min-width: 190px; }
+  #setup .tile { display: flex; align-items: center; gap: 9px; text-align: left; color: #c3ccd4; background: rgba(255, 255, 255, 0.04); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; cursor: pointer; }
+  #setup .tile:hover { background: rgba(255, 255, 255, 0.1); }
+  #setup .tile.on { color: #fff; border-color: var(--foe); background: rgba(255, 143, 132, 0.14); }
+  #setup .tile.on .ic { color: var(--foe); }
+  #setup .tile b, #setup .tile em { display: block; font-style: normal; }
+  #setup .tile em { color: var(--dim); font-size: 12px; }
+  #restart { margin-top: auto; color: #10151a; background: var(--own); border: 0; border-radius: 8px; padding: 8px 12px; font-weight: 600; cursor: pointer; }
+  #restart:hover { background: #b0d6ff; }
+
+  /* Knapper til højre */
+  #toggles { position: absolute; top: 14px; right: 14px; display: flex; flex-direction: column; gap: 6px; }
+  .tog { position: static; display: flex; align-items: center; gap: 8px; min-width: 176px; padding: 7px 10px; color: #ffd9a0; cursor: pointer; text-align: left; }
+  .tog span { flex: 1; color: #e8ecef; }
+  .tog em { font-style: normal; font-size: 12px; min-width: 28px; text-align: center; color: #10151a; background: #ffd9a0; border-radius: 999px; padding: 1px 8px; }
+  .tog.off { color: var(--dim); } .tog.off span { color: #c3ccd4; }
+  .tog.off em { color: var(--dim); background: rgba(255, 255, 255, 0.08); }
+  .tog:hover { background: rgba(40, 48, 58, 0.9); }
+  .tog .slash { display: none; } #fog:not(.off) .slash { display: inline; }
+
+  /* Styring */
+  #help { bottom: 14px; left: 14px; color: #c3ccd4; padding: 0; }
+  #helpToggle { display: flex; align-items: center; justify-content: space-between; gap: 18px; width: 100%; padding: 8px 12px; color: #e8ecef; background: none; border: 0; cursor: pointer; }
+  #helpToggle i { font-style: normal; color: var(--dim); } #helpToggle i::after { content: "skjul ▾"; }
+  #help.closed #helpToggle i::after { content: "vis ▴"; }
+  #help table { margin: 0 12px 10px; border-collapse: collapse; }
+  #help.closed table { display: none; }
+  #help td { padding: 2.5px 0; }
+  #help td:first-child { padding-right: 16px; white-space: nowrap; color: var(--dim); }
+
+  /* Stilling */
+  #sel { bottom: 14px; left: 50%; transform: translateX(-50%); font-size: 14px; white-space: nowrap; }
+  #stance { bottom: 62px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; padding: 6px; }
+  #stance button { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 62px; color: #c3ccd4; background: rgba(255, 255, 255, 0.06); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px 5px; cursor: pointer; }
+  #stance .ic { width: 26px; height: 26px; }
+  #stance button span { font-size: 12px; }
+  #stance button:hover { background: rgba(255, 255, 255, 0.14); }
+  #stance button.on { color: #10151a; background: var(--own); border-color: var(--own); }
+  #stance .sep { width: 1px; background: rgba(255, 255, 255, 0.15); margin: 2px 4px; }
+  #stance #hold.on { color: #10151a; background: #ffd23d; border-color: #ffd23d; }
+  #stance button { position: relative; }
+  #stance kbd { position: absolute; top: 3px; right: 3px; font-size: 10px; padding: 1px 4px; opacity: 0.75; }
+  #stance button.on kbd { color: #10151a; border-color: rgba(0, 0, 0, 0.25); background: rgba(255, 255, 255, 0.35); }
+
+  #loading { position: absolute; inset: 0; display: grid; place-items: center; background: radial-gradient(ellipse at center, #222a33 0%, #171b20 70%); color: var(--dim); }
+  #loading .load { display: grid; justify-items: center; gap: 6px; }
+  #loading .emblem { width: 64px; height: 64px; margin-bottom: 6px; }
+  #loading b { color: #e8ecef; font-size: 20px; letter-spacing: 0.03em; }
+  #loading i { width: 180px; height: 3px; margin-top: 10px; border-radius: 3px; background: linear-gradient(90deg, transparent, var(--own), transparent) 0 0 / 60% 100% no-repeat rgba(255, 255, 255, 0.08); animation: load 1.2s linear infinite; }
+  @keyframes load { from { background-position: -150% 0; } to { background-position: 250% 0; } }
 </style>
 </head>
 <body>
 <div id="view"></div>
 <div id="vignette"></div>
 <div id="selbox"></div>
-<div id="title" class="panel"><b>Brøndby Kommune</b><span>hele kommunen · prototype</span></div>
-<div id="setup" class="panel"><label>Egne soldater <input id="nOwn" type="number" min="1" max="500"></label><label>Fjender <input id="nFoe" type="number" min="1" max="500"></label><label>Du starter i <select id="side"><option value="nord">nord</option><option value="syd">syd</option></select></label><label>Fjenden <select id="mode"><option value="angreb">angriber</option><option value="forsvar">forsvarer</option></select></label><button id="restart">Start forfra</button></div>
-<button id="combat" class="panel">Ildkamp: til</button>
-<button id="fog" class="panel">Skjulte fjender: til</button>
-<button id="pause" class="panel off">Pause: fra</button>
-<button id="tempo" class="panel off">Tempo: 1×</button>
+<div id="title" class="panel"><svg class="emblem" viewBox="0 0 24 24"><path fill="rgba(141,196,255,0.16)" stroke="#8dc4ff" stroke-width="1.5" stroke-linejoin="round" d="M12 2.500l8 3v6c0 5-3.4 8.3-8 10.2-4.6-1.9-8-5.2-8-10.200v-6z"/><path fill="none" stroke="#8dc4ff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M8 13.500l4-4 4 4M8 9.500l4-4 4 4" transform="translate(0 1.5)"/></svg><div><b>Brøndby Kommune</b><span>hele kommunen · prototype</span></div></div>
+<div id="setup" class="panel">
+  <button id="setupToggle" title="Vælg styrker og start et nyt slag">
+    <span class="force own"><svg class="ic" viewBox="0 0 24 24" ><path fill="currentColor" stroke="none" d="M12 3.2c-3.3 0-5.6 2.3-5.8 5.6h11.6C17.6 5.5 15.3 3.2 12 3.200zM5.2 9.800h13.600v1.500H5.200zM8.3 12.300h7.400c0 2.3-1.6 4.1-3.7 4.100s-3.7-1.8-3.7-4.100zM4 21c.4-2.5 2.4-4 5-4.300l3 1.8 3-1.800c2.6.3 4.6 1.8 5 4.300z"/></svg><b id="sumOwn"></b></span><span class="vs">mod</span><span class="force foe"><svg class="ic" viewBox="0 0 24 24" ><path fill="currentColor" stroke="none" d="M12 3.2c-3.3 0-5.6 2.3-5.8 5.6h11.6C17.6 5.5 15.3 3.2 12 3.200zM5.2 9.800h13.600v1.500H5.200zM8.3 12.300h7.400c0 2.3-1.6 4.1-3.7 4.100s-3.7-1.8-3.7-4.100zM4 21c.4-2.5 2.4-4 5-4.300l3 1.8 3-1.800c2.6.3 4.6 1.8 5 4.300z"/></svg><b id="sumFoe"></b></span>
+    <span class="sum" id="sumText"></span><span class="open-lbl">Nyt slag</span>
+  </button>
+  <div id="setupBody">
+    <div class="forces">
+      <div class="side-card own"><div class="head"><svg class="ic" viewBox="0 0 24 24" ><path fill="currentColor" stroke="none" d="M12 3.2c-3.3 0-5.6 2.3-5.8 5.6h11.6C17.6 5.5 15.3 3.2 12 3.200zM5.2 9.800h13.600v1.500H5.200zM8.3 12.300h7.400c0 2.3-1.6 4.1-3.7 4.100s-3.7-1.8-3.7-4.100zM4 21c.4-2.5 2.4-4 5-4.300l3 1.8 3-1.800c2.6.3 4.6 1.8 5 4.300z"/></svg><span>Dine soldater</span></div>
+        <div class="stepper"><button data-step="-10" data-for="nOwn">−</button><input id="nOwn" type="number" min="1" max="500"><button data-step="10" data-for="nOwn">+</button></div>
+        <input id="nOwnR" type="range" min="1" max="500"></div>
+      <div class="side-card foe"><div class="head"><svg class="ic" viewBox="0 0 24 24" ><path fill="currentColor" stroke="none" d="M12 3.2c-3.3 0-5.6 2.3-5.8 5.6h11.6C17.6 5.5 15.3 3.2 12 3.200zM5.2 9.800h13.600v1.500H5.200zM8.3 12.300h7.400c0 2.3-1.6 4.1-3.7 4.100s-3.7-1.8-3.7-4.100zM4 21c.4-2.5 2.4-4 5-4.300l3 1.8 3-1.800c2.6.3 4.6 1.8 5 4.300z"/></svg><span>Fjendens soldater</span></div>
+        <div class="stepper"><button data-step="-10" data-for="nFoe">−</button><input id="nFoe" type="number" min="1" max="500"><button data-step="10" data-for="nFoe">+</button></div>
+        <input id="nFoeR" type="range" min="1" max="500"></div>
+    </div>
+    <div class="row2">
+      <div class="mapbox"><div class="cap">Hvor starter du?</div><div id="minimap"></div><div class="cap" id="sideText"></div></div>
+      <div class="modes"><div class="cap">Hvad gør fjenden?</div>
+        <button class="tile" data-mode="angreb"><svg class="ic" viewBox="0 0 24 24" ><path d="M3 12h12M11 6.500l5.5 5.5-5.5 5.500M20.5 5v14"/></svg><span><b>Angriber</b><em>rykker frem mod dig</em></span></button>
+        <button class="tile" data-mode="forsvar"><svg class="ic" viewBox="0 0 24 24" ><path d="M12 3l7.5 3v5.500c0 4.8-3.2 8-7.5 9.8-4.3-1.8-7.5-5-7.5-9.800V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/></svg><span><b>Forsvarer</b><em>holder sin halvdel</em></span></button>
+        <button id="restart">Start slaget</button>
+      </div>
+    </div>
+  </div>
+</div>
+<div id="toggles">
+  <button id="combat" class="panel tog" title="Slå ildkamp til eller fra"><svg class="ic" viewBox="0 0 24 24" ><circle cx="12" cy="12" r="7"/><path d="M12 2.500v5M12 16.500v5M2.5 12h5M16.5 12h5"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/></svg><span>Ildkamp</span><em>til</em></button>
+  <button id="fog" class="panel tog" title="Fjender er skjulte, indtil dine soldater ser dem"><svg class="ic" viewBox="0 0 24 24" ><path d="M2.5 12s3.5-6.5 9.5-6.500S21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/><path class="slash" d="M4.5 4.500l15 15"/></svg><span>Skjulte fjender</span><em>til</em></button>
+  <button id="pause" class="panel tog off" title="Sæt spillet på pause og giv ordrer i ro (P)"><svg class="ic" viewBox="0 0 24 24" ><path fill="currentColor" stroke="none" d="M7 5h3.500v14H7zM13.5 5H17v14h-3.500z"/></svg><span>Pause</span><em>fra</em></button>
+  <button id="tempo" class="panel tog off" title="Spol marchen frem"><svg class="ic" viewBox="0 0 24 24" ><path fill="currentColor" stroke="none" d="M3.5 5.500l8 6.5-8 6.500zM12.5 5.500l8 6.5-8 6.500z"/></svg><span>Tempo</span><em>1×</em></button>
+</div>
 <div id="groups"></div>
 <div id="compose" class="panel"></div>
 <div id="help" class="panel">
+  <button id="helpToggle"><b>Styring</b><i></i></button>
   <table>
-    <tr><td>Venstreklik / træk</td><td>Vælg soldater</td></tr>
-    <tr><td>Højreklik</td><td>Flyt de valgte (Shift: læg i kø)</td></tr>
-    <tr><td>F</td><td>Vend front mod musen</td></tr>
-    <tr><td>1–9</td><td>Vælg gruppe (to tryk: hop derhen)</td></tr>
-    <tr><td>Alt+tal · Shift+tal</td><td>Lav gruppe · læg til gruppe</td></tr>
-    <tr><td>Musehjul</td><td>Zoom ind og ud</td></tr>
-    <tr><td>Højre-træk · WASD</td><td>Flyt kortet</td></tr>
-    <tr><td>Q / E · midterknap</td><td>Drej kortet</td></tr>
-    <tr><td>Z / X / C</td><td>Stå · knæl · lig ned</td></tr>
-    <tr><td>H · P</td><td>Hold ild (baghold) · pause</td></tr>
-    <tr><td>Ctrl+A · Mellemrum</td><td>Vælg alle · hop til soldater</td></tr>
+    <tr><td><kbd>Venstreklik</kbd> <kbd>træk</kbd></td><td>Vælg soldater</td></tr>
+    <tr><td><kbd>Højreklik</kbd></td><td>Flyt de valgte (Shift: læg i kø)</td></tr>
+    <tr><td><kbd>F</kbd></td><td>Vend front mod musen</td></tr>
+    <tr><td><kbd>1</kbd>–<kbd>9</kbd></td><td>Vælg gruppe (to tryk: hop derhen)</td></tr>
+    <tr><td><kbd>Alt</kbd>+tal · <kbd>Shift</kbd>+tal</td><td>Lav gruppe · læg til gruppe</td></tr>
+    <tr><td><kbd>Musehjul</kbd></td><td>Zoom ind og ud</td></tr>
+    <tr><td><kbd>Højre-træk</kbd> <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></td><td>Flyt kortet</td></tr>
+    <tr><td><kbd>Q</kbd> <kbd>E</kbd> · <kbd>Midterknap</kbd></td><td>Drej kortet</td></tr>
+    <tr><td><kbd>Z</kbd> <kbd>X</kbd> <kbd>C</kbd></td><td>Stå · knæl · lig ned</td></tr>
+    <tr><td><kbd>H</kbd> · <kbd>P</kbd></td><td>Hold ild (baghold) · pause</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>A</kbd> · <kbd>Mellemrum</kbd></td><td>Vælg alle · hop til soldater</td></tr>
   </table>
 </div>
-<div id="stance" class="panel"><button><kbd>Z</kbd>Stå</button><button><kbd>X</kbd>Knæl</button><button><kbd>C</kbd>Lig ned</button><span class="sep"></span><button id="hold"><kbd>H</kbd>Hold ild</button></div>
+<div id="stance" class="panel"><button><svg class="ic" viewBox="0 0 24 24" ><circle cx="11" cy="4" r="2.1" fill="currentColor" stroke="none"/><path d="M11 7v8M11 15l-3 6M11 15l3 6M11 10l5-1M13 7.500l7 2.5"/></svg><span>Stå</span><kbd>Z</kbd></button><button><svg class="ic" viewBox="0 0 24 24" ><circle cx="10" cy="6" r="2.1" fill="currentColor" stroke="none"/><path d="M10 9v6.500M10 15.500h5.500V21M10 15.500L7 21H3.500M10 11.500l5-1M12.5 9l7.5 1.5"/></svg><span>Knæl</span><kbd>X</kbd></button><button><svg class="ic" viewBox="0 0 24 24" ><circle cx="16" cy="13.5" r="2.1" fill="currentColor" stroke="none"/><path d="M13.5 15.500L3 18M14 16l1 3.500M16.5 17.500l6.5-1.5"/></svg><span>Lig ned</span><kbd>C</kbd></button><span class="sep"></span><button id="hold"><svg class="ic" viewBox="0 0 24 24" ><circle cx="12" cy="12" r="7.5"/><path d="M12 2.500v4M12 17.500v4M2.5 12h4M17.5 12h4M5.5 5.500l13 13"/></svg><span>Hold ild</span><kbd>H</kbd></button></div>
 <div id="sel" class="panel"></div>
 <div id="osm">Kortdata © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>-bidragydere</div>
-<div id="loading">Bygger Brøndby …</div>
+<div id="loading"><div class="load"><svg class="emblem" viewBox="0 0 24 24"><path fill="rgba(141,196,255,0.16)" stroke="#8dc4ff" stroke-width="1.5" stroke-linejoin="round" d="M12 2.500l8 3v6c0 5-3.4 8.3-8 10.2-4.6-1.9-8-5.2-8-10.200v-6z"/><path fill="none" stroke="#8dc4ff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M8 13.500l4-4 4 4M8 9.500l4-4 4 4" transform="translate(0 1.5)"/></svg><b>Brøndby Kommune</b><span>Bygger kortet …</span><i></i></div></div>
 <script>
   // Vis fejl på skærmen i stedet for at blive hængende på "Bygger …"
   window.addEventListener('error', function (e) {

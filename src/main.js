@@ -51,21 +51,74 @@ const count = (key, def) => { const v = parseInt(params.get(key) ?? ''); return 
 const counts = { player: count('egne', 100), enemy: count('fjender', 100), side: params.get('start') === 'syd' ? 'syd' : 'nord', mode: params.get('fjende') === 'forsvar' ? 'forsvar' : 'angreb' };
 const army = createUnits(scene, nav, data, rand, M, world, counts);
 {
-  const el = document.getElementById('setup'), own = document.getElementById('nOwn'), foe = document.getElementById('nFoe');
-  own.value = counts.player; foe.value = counts.enemy;
-  const side = document.getElementById('side'), mode = document.getElementById('mode');
-  side.value = counts.side; mode.value = counts.mode;
-  const restart = () => {
-    const q = new URLSearchParams(location.search);
-    q.set('egne', clamp(parseInt(own.value) || counts.player, 1, 500));
-    q.set('fjender', clamp(parseInt(foe.value) || counts.enemy, 1, 500));
-    q.set('start', side.value); q.set('fjende', mode.value);
-    location.search = q.toString();
+  const $ = (id) => document.getElementById(id);
+  const el = $('setup'), own = $('nOwn'), foe = $('nFoe'), ownR = $('nOwnR'), foeR = $('nFoeR');
+  let side = counts.side, mode = counts.mode;
+  const fix = (v, def) => clamp(parseInt(v) || def, 1, 500);
+  own.value = ownR.value = counts.player; foe.value = foeR.value = counts.enemy;
+  for (const [num, rng] of [[own, ownR], [foe, foeR]]) {
+    num.addEventListener('input', () => { rng.value = num.value; });
+    rng.addEventListener('input', () => { num.value = rng.value; });
+  }
+  // det igangværende slag vises i den lukkede bjælke
+  $('sumOwn').textContent = counts.player; $('sumFoe').textContent = counts.enemy;
+  $('sumText').textContent = `· du i ${counts.side} · fjenden ${counts.mode === 'forsvar' ? 'forsvarer' : 'angriber'}`;
+  $('setupToggle').addEventListener('click', () => el.classList.toggle('open'));
+  if (params.has('menu')) el.classList.add('open');
+
+  // Minikort: kommunens omrids, hvor man klikker på den ende, man vil starte i
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (const p of data.boundary) for (let i = 0; i < p.length; i += 2) { x0 = Math.min(x0, p[i]); x1 = Math.max(x1, p[i]); z0 = Math.min(z0, p[i + 1]); z1 = Math.max(z1, p[i + 1]); }
+  const pad = 420, W = x1 - x0 + pad * 2, H = z1 - z0 + pad * 2, zm = (z0 + z1) / 2;
+  const land = data.boundary.map((p) => { const k = Math.max(1, Math.floor(p.length / 2 / 240)); let d = ''; for (let i = 0; i < p.length; i += 2 * k) d += (d ? 'L' : 'M') + Math.round(p[i]) + ' ' + Math.round(p[i + 1]); return d + 'Z'; }).join('');
+  // et punkt midt i kommunen i den givne højde (0 = nord, 1 = syd)
+  const spot = (t) => { const z = z0 + (z1 - z0) * t; let sx = 0, n = 0; for (const p of data.boundary) for (let i = 0; i < p.length; i += 2) if (Math.abs(p[i + 1] - z) < (z1 - z0) * 0.1) { sx += p[i]; n++; } return [n ? sx / n : (x0 + x1) / 2, z]; };
+  const N = spot(0.15), S = spot(0.85);
+  $('minimap').innerHTML = `<svg viewBox="${x0 - pad} ${z0 - pad} ${W} ${H}"><defs><marker id="mh" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10z" fill="#ff8f84"/></marker></defs>` +
+    `<path class="land" d="${land}"/>` +
+    `<rect class="half" data-side="nord" x="${x0 - pad}" y="${z0 - pad}" width="${W}" height="${zm - z0 + pad}"/><rect class="half" data-side="syd" x="${x0 - pad}" y="${zm}" width="${W}" height="${z1 - zm + pad}"/>` +
+    `<text x="${x0 - pad + 120}" y="${z0 - pad + 640}">N</text><text x="${x0 - pad + 120}" y="${z1 + pad - 160}">S</text>` +
+    `<line class="march" stroke="#ff8f84" stroke-width="110" stroke-dasharray="260 200" marker-end="url(#mh)"/><circle class="guard" r="900" fill="rgba(255,143,132,0.12)" stroke="#ff8f84" stroke-width="80" stroke-dasharray="220 180"/>` +
+    `<circle class="dot foe" r="330" fill="#ff8f84" stroke="#10151a" stroke-width="90"/><circle class="dot own" r="330" fill="#8dc4ff" stroke="#10151a" stroke-width="90"/></svg>`;
+  const svg = $('minimap').firstChild, q = (c) => svg.querySelector(c);
+  const paint = () => {
+    const me = side === 'syd' ? S : N, them = side === 'syd' ? N : S;
+    q('.dot.own').setAttribute('cx', me[0]); q('.dot.own').setAttribute('cy', me[1]);
+    q('.dot.foe').setAttribute('cx', them[0]); q('.dot.foe').setAttribute('cy', them[1]);
+    q('.guard').setAttribute('cx', them[0]); q('.guard').setAttribute('cy', them[1]);
+    q('.guard').style.display = mode === 'forsvar' ? '' : 'none';
+    const m = q('.march'), t = 0.82;
+    m.setAttribute('x1', them[0]); m.setAttribute('y1', them[1] + Math.sign(me[1] - them[1]) * 500);
+    m.setAttribute('x2', them[0] + (me[0] - them[0]) * t); m.setAttribute('y2', them[1] + (me[1] - them[1]) * t);
+    m.style.display = mode === 'forsvar' ? 'none' : '';
+    el.querySelectorAll('[data-side]').forEach((b) => b.classList.toggle('on', b.dataset.side === side));
+    el.querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
+    $('sideText').textContent = side === 'syd' ? 'Du starter i syd' : 'Du starter i nord';
   };
-  document.getElementById('restart').addEventListener('click', restart);
+  paint();
+  const restart = () => {
+    const p = new URLSearchParams(location.search);
+    p.set('egne', fix(own.value, counts.player)); p.set('fjender', fix(foe.value, counts.enemy));
+    p.set('start', side); p.set('fjende', mode);
+    location.search = p.toString();
+  };
+  el.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-side], [data-mode], [data-step]');
+    if (!b) return;
+    if (b.dataset.side) side = b.dataset.side;
+    if (b.dataset.mode) mode = b.dataset.mode;
+    if (b.dataset.step) { const num = $(b.dataset.for); num.value = fix(Math.round((fix(num.value, 1) + +b.dataset.step) / 10) * 10, 1); $(b.dataset.for + 'R').value = num.value; }
+    paint();
+  });
+  $('restart').addEventListener('click', restart);
   // tasterne må ikke nå spillets genveje (tal vælger grupper, WASD flytter kortet), mens man skriver
-  el.addEventListener('keydown', (e) => { if (e.code === 'Enter') restart(); e.stopPropagation(); });
+  el.addEventListener('keydown', (e) => { if (e.code === 'Enter' && e.target.tagName === 'INPUT') restart(); e.stopPropagation(); });
   el.addEventListener('keyup', (e) => e.stopPropagation());
+
+  // Hjælpen kan foldes sammen; valget huskes i browseren
+  const help = $('help');
+  try { if (localStorage.getItem('wg-help') === '0') help.classList.add('closed'); } catch {}
+  $('helpToggle').addEventListener('click', () => { const c = help.classList.toggle('closed'); try { localStorage.setItem('wg-help', c ? '0' : '1'); } catch {} });
 }
 const players = army.units.filter((u) => u.team === 'player');
 const stats = { buildings: world.buildings.length, ...nav.stats() };
@@ -240,11 +293,11 @@ composeEl.addEventListener('keydown', (e) => { if (e.code === 'Enter') composeEl
 composeEl.addEventListener('keyup', (e) => e.stopPropagation());
 
 let paused = false;
+const setTog = (btn, text, on) => { btn.querySelector('em').textContent = text; btn.classList.toggle('off', !on); };
 const pauseBtn = document.getElementById('pause');
 function togglePause() {
   paused = !paused;
-  pauseBtn.textContent = paused ? 'Pause – giv ordrer i ro' : 'Pause: fra';
-  pauseBtn.classList.toggle('off', !paused);
+  setTog(pauseBtn, paused ? 'til' : 'fra', paused);
 }
 pauseBtn.addEventListener('click', togglePause);
 // Tempo: der er flere kilometer mellem styrkerne, så marchen kan spoles frem
@@ -252,8 +305,7 @@ let tempo = 1;
 const tempoBtn = document.getElementById('tempo');
 tempoBtn.addEventListener('click', () => {
   tempo = tempo === 1 ? 2 : tempo === 2 ? 4 : 1;
-  tempoBtn.textContent = 'Tempo: ' + tempo + '×';
-  tempoBtn.classList.toggle('off', tempo === 1);
+  setTog(tempoBtn, tempo + '×', tempo > 1);
 });
 
 let left = null, right = null, mid = null, mouse = { x: 0, y: 0 }, lastGroupKey = { n: 0, t: 0 };
@@ -357,14 +409,12 @@ window.addEventListener('resize', () => {
 const fogBtn = document.getElementById('fog');
 fogBtn.addEventListener('click', () => {
   army.state.fog = !army.state.fog;
-  fogBtn.textContent = 'Skjulte fjender: ' + (army.state.fog ? 'til' : 'fra');
-  fogBtn.classList.toggle('off', !army.state.fog);
+  setTog(fogBtn, army.state.fog ? 'til' : 'fra', army.state.fog);
 });
 const combatBtn = document.getElementById('combat');
 combatBtn.addEventListener('click', () => {
   army.state.combat = !army.state.combat;
-  combatBtn.textContent = 'Ildkamp: ' + (army.state.combat ? 'til' : 'fra');
-  combatBtn.classList.toggle('off', !army.state.combat);
+  setTog(combatBtn, army.state.combat ? 'til' : 'fra', army.state.combat);
 });
 
 // ---------- Løkke ----------
