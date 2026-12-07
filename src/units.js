@@ -520,6 +520,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     t.colorSpace = THREE.SRGBColorSpace;
     return t;
   }
+  const marked = [];      // huse der har eller har haft soldater
   function refreshHouse(b) {
     const inside = units.filter((u) => u.alive && u.inB === b);
     if (!b.mark) {
@@ -542,6 +543,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
       badge.renderOrder = 21;
       scene.add(outline, badge);
       b.mark = { outline, badge, key: '' };
+      marked.push(b);
     }
     b.mark.outline.visible = b.mark.badge.visible = inside.length > 0;
     if (!inside.length) return;
@@ -652,6 +654,8 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
       }
     }
     const markerOpacity = smoothstep(330, 520, camDist);
+    // skiltene over besatte huse ses kun tæt på; længere ude tager soldaternes egne mærker over
+    for (const b of marked) { b.mark.badge.material.opacity = 1 - markerOpacity; b.mark.badge.visible = b.mark.outline.visible && markerOpacity < 0.98; }
     for (const u of units) {
       if (!u.alive) {
         if (u.fall < 1) {
