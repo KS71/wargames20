@@ -197,7 +197,7 @@ function refreshInfo() {
   const pinned = sel.filter((u) => u.supp >= 0.65 && !u.broken).length;
   const fled = sel.filter((u) => u.broken).length;
   const allHold = n > 0 && sel.every((u) => u.hold);
-  infoEl.textContent = n ? `${roles}${same}${allHold ? ' · holder ilden' : ''}${pinned ? ` · ${pinned} nedkæmpet` : ''}${fled ? ` · ${fled} på flugt` : ''} – højreklik for at flytte` : `${alive} soldater – klik eller træk en ramme for at vælge`;
+  infoEl.textContent = n ? `${roles}${same}${allHold ? ' · holder ilden' : ''}${pinned ? ` · ${pinned} nedkæmpet` : ''}${fled ? ` · ${fled} på flugt` : ''} – højreklik for at flytte` : `${alive} soldater – klik på en soldat, eller hold Shift og træk en ramme`;
   holdBtn.classList.toggle('on', allHold);
   stanceBtns.forEach((b, i) => b.classList.toggle('on', n > 0 && sel.every((u) => u.stance === i)));
   refreshGroups();
@@ -312,7 +312,8 @@ let left = null, right = null, mid = null, mouse = { x: 0, y: 0 }, lastGroupKey 
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId);
-  if (e.button === 0) left = { x: e.clientX, y: e.clientY, drag: false };
+  // venstre knap: træk flytter kortet, Shift+træk tegner en ramme om soldater
+  if (e.button === 0) left = { x: e.clientX, y: e.clientY, drag: false, box: e.shiftKey, anchor: groundAt(e.clientX, e.clientY) };
   else if (e.button === 2) right = { x: e.clientX, y: e.clientY, drag: false, anchor: groundAt(e.clientX, e.clientY) };
   else if (e.button === 1) { mid = { x: e.clientX, yaw: cam.wantYaw }; e.preventDefault(); }
 });
@@ -320,9 +321,13 @@ canvas.addEventListener('pointermove', (e) => {
   mouse.x = e.clientX; mouse.y = e.clientY;
   if (left) {
     if (Math.hypot(e.clientX - left.x, e.clientY - left.y) > 5) left.drag = true;
-    if (left.drag) {
+    if (left.drag && left.box) {
       const x0 = Math.min(left.x, e.clientX), y0 = Math.min(left.y, e.clientY);
       Object.assign(boxEl.style, { display: 'block', left: x0 + 'px', top: y0 + 'px', width: Math.abs(e.clientX - left.x) + 'px', height: Math.abs(e.clientY - left.y) + 'px' });
+    } else if (left.drag && left.anchor) {
+      canvas.style.cursor = 'grabbing';
+      const p = groundAt(e.clientX, e.clientY);
+      if (p) { cam.x = clampX(cam.x + left.anchor.x - p.x); cam.z = clampZ(cam.z + left.anchor.z - p.z); placeCamera(); }
     }
   }
   if (right) {
@@ -340,9 +345,11 @@ canvas.addEventListener('pointermove', (e) => {
 });
 canvas.addEventListener('pointerup', (e) => {
   if (e.button === 0 && left) {
-    if (left.drag) {
+    canvas.style.cursor = '';
+    if (left.drag && !left.box) { /* kortet er flyttet; valget af soldater er uændret */ }
+    else if (left.drag) {
       const x0 = Math.min(left.x, e.clientX), x1 = Math.max(left.x, e.clientX), y0 = Math.min(left.y, e.clientY), y1 = Math.max(left.y, e.clientY);
-      selectOnly(players.filter((u) => { if (!u.alive) return false; const [sx, sy, ok] = screenOf(u); return ok && sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1; }), e.shiftKey);
+      selectOnly(players.filter((u) => { if (!u.alive) return false; const [sx, sy, ok] = screenOf(u); return ok && sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1; }), e.ctrlKey);
     } else {
       let best = null, bd = 26;
       for (const u of players) {
