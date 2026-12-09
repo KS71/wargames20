@@ -99,13 +99,20 @@ export function createCraters(scene, max = 220) {
   }));
   const list = [];
   let n = 0;
-  return function add(x, z, size, rand) {
+  // place(x, z, størrelse, udgave, drejning): bruges også, når et gemt slag hentes frem
+  function place(x, z, size, kind, rot) {
     let c = list.length < max ? null : list[n++ % list.length];
-    const kd = kinds[(rand() * kinds.length) | 0];
+    const kd = kinds[kind];
     if (!c) { c = new THREE.Mesh(kd.geo, kd.mat); c.renderOrder = 1; c.receiveShadow = true; scene.add(c); list.push(c); }
     c.geometry = kd.geo; c.material = kd.mat;
+    c.userData.kind = kind;
     c.position.set(x, 0.04, z);
-    c.rotation.y = rand() * Math.PI * 2;
+    c.rotation.y = rot;
     c.scale.set(size, 0.75 + size * 0.22, size);
-  };
+  }
+  const add = (x, z, size, rand) => place(x, z, size, (rand() * kinds.length) | 0, rand() * Math.PI * 2);
+  // de nyeste til sidst, så rækkefølgen bevares, når de lægges ud igen
+  add.save = () => { const o = list.slice(n % Math.max(1, list.length)).concat(list.slice(0, n % Math.max(1, list.length))); return o.map((c) => [Math.round(c.position.x * 10) / 10, Math.round(c.position.z * 10) / 10, Math.round(c.scale.x * 100) / 100, c.userData.kind, Math.round(c.rotation.y * 100) / 100]); };
+  add.load = (arr) => { for (const c of arr) place(c[0], c[1], c[2], c[3], c[4]); };
+  return add;
 }

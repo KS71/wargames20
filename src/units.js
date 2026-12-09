@@ -202,6 +202,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     for (const u of units) {
       u.rig = makeRig(u.team, u.role);
       u.body.add(u.rig.root);
+      if (!u.alive) u.rig.root.traverse((o) => { if (o.isMesh) o.material = deadMaterial(o.material); });
       poseRig(u.rig, u.anim);
     }
   }
@@ -1212,7 +1213,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     scene.add(u.pool);
   }
 
-  function kill(u) {
+  function kill(u, quiet = false) {
     u.alive = false;
     u.mission = null;
     if (u.tube) u.tube.visible = false;
@@ -1227,7 +1228,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     u.cone.visible = false;
     setGhost(u, false);
     // kammerater tæt på rystes af tabet
-    for (const o of units) if (o !== u && o.team === u.team && (o.x - u.x) ** 2 + (o.z - u.z) ** 2 < DEATH_R * DEATH_R) addShock(o, SHOCK_DEATH);
+    if (!quiet) for (const o of units) if (o !== u && o.team === u.team && (o.x - u.x) ** 2 + (o.z - u.z) ** 2 < DEATH_R * DEATH_R) addShock(o, SHOCK_DEATH);
     u.spotted = true;          // den faldne bliver liggende synligt
     u.suppRing.visible = false;
     setSelected(u, false);
@@ -1235,5 +1236,90 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     u.marker.visible = false;
   }
 
-  return { units, update, order, garrison, pickBuilding, aim, fireMission, ignite, explode, face, setSelected, setStance, setHold, setGroup, setModel, state, start };
+  // ---------- Gem og hent slaget ----------
+  // Soldaterne skabes altid i samme rækkefølge, så de gemmes blot som en liste i den orden.
+  const r1 = (v) => Math.round(v * 10) / 10;
+  function save() {
+    const bi = new Map(world.buildings.map((b, i) => [b, i]));
+    return {
+      v: 1, now, state: { ...state },
+      units: units.map((u) => {
+        const o = { x: r1(u.x), z: r1(u.z), f: Math.round(u.face * 100) / 100, hp: u.hp, a: u.alive ? 1 : 0 };
+        if (!u.alive) { o.dp = u.deadProne; o.dr = u.deadRoll; return o; }
+        if (u.group) o.g = u.group;
+        if (u.stance) o.st = u.stance;
+        if (u.hold) o.h = 1;
+        if (u.role === 'mortar') o.am = u.ammo;
+        if (u.broken) o.br = 1;
+        if (u.shock > 0.01) o.sh = Math.round(u.shock * 100) / 100;
+        if (u.supp > 0.01) o.su = Math.round(u.supp * 100) / 100;
+        if (u.path && u.dest) o.d = u.dest.map(r1);
+        if (u.queue.length) o.q = u.queue.map((q) => q.map(r1));
+        if (u.mission) o.m = [r1(u.mission.x), r1(u.mission.z), u.mission.left];
+        const inn = u.in ? { b: u.inB, s: u.in } : u.enter ? { b: u.enter.b, s: u.enter.slot } : null;
+        if (inn) o.in = [bi.get(inn.b), slotsOf(inn.b).indexOf(inn.s), u.in ? 1 : 0];
+        return o;
+      }),
+      burning: burning.map((b) => [bi.get(b), Math.round(b.fire.t * 10) / 10]),
+      burnt: burnt.map((b) => bi.get(b)),
+      craters: addCrater.save(),
+      squads: enemySquads.map((q) => (q.marching && q.goal ? q.goal.map(r1) : 0)),
+    };
+  }
+  function load(d) {
+    if (!d || d.v !== 1 || !d.units || d.units.length !== units.length) return false;
+    now = d.now || 0;
+    const B = world.buildings;
+    for (const i of d.burnt || []) {
+      const b = B[i];
+      if (!b) continue;
+      b.ruin = true; b.burnt = true; b.char = 1;
+      burnt.push(b);
+      b.soot = new THREE.Mesh(footRibbon(b), sootMat); b.soot.renderOrder = 2; scene.add(b.soot);
+      world.rebuildBuilding(b);
+    }
+    for (const [i, t] of d.burning || []) {
+      const b = B[i];
+      if (!b) continue;
+      ignite(b, t);
+      if (t >= MORTAR.burn * COLLAPSE) { b.ruin = true; charBuilding(b, 1); world.rebuildBuilding(b); b.fire.glow.position.y = b.o.wallH * 0.4; }
+      else charBuilding(b, Math.min(1, t / (MORTAR.burn * COLLAPSE)));
+    }
+    addCrater.load(d.craters || []);
+    d.units.forEach((o, i) => {
+      const u = units[i];
+      u.x = o.x; u.z = o.z; u.face = u.faceTo = u.baseFace = o.f; u.body.rotation.y = o.f; u.hp = o.hp;
+      if (!o.a) {
+        u.anim.prone = o.dp; kill(u, true);
+        u.deadProne = o.dp; u.deadRoll = o.dr; u.fall = 0.97;
+        return;
+      }
+      u.group = o.g || 0; u.stance = o.st || 0; u.hold = !!o.h; u.broken = !!o.br; u.shock = o.sh || 0; u.supp = o.su || 0;
+      if (o.am !== undefined) u.ammo = o.am;
+      if (u.group) setGroup([u], u.group);
+      if (u.stance === 2) u.anim.prone = 1; else if (u.stance === 1) u.anim.kneel = 1;
+      if (o.m) u.mission = { x: o.m[0], z: o.m[1], left: o.m[2] };
+      if (o.in && B[o.in[0]] && !B[o.in[0]].fire && !B[o.in[0]].burnt) {
+        const b = B[o.in[0]], s = slotsOf(b)[o.in[1]];
+        if (s && !s.taken) {
+          s.taken = u; u.enter = { b, slot: s };
+          if (o.in[2]) { enterNow(u); return; }
+          const [dx, dz] = doorOf(s), path = nav.findPath(u.x, u.z, dx, dz);
+          u.dest = [dx, dz];
+          if (path) { u.path = path; u.pi = 0; } else enterNow(u);
+          return;
+        }
+      }
+      if (o.q) u.queue = o.q;
+      if (o.d) {
+        const path = nav.findPath(u.x, u.z, o.d[0], o.d[1]);
+        if (path) { u.path = path; u.pi = 0; u.dest = o.d; }
+      }
+    });
+    (d.squads || []).forEach((g, i) => { if (g && enemySquads[i]) { enemySquads[i].goal = g; enemySquads[i].marching = true; } });
+    for (const k of ['combat', 'fog', 'fires', 'breaks', 'rallies', 'heard', 'ghosts']) if (k in (d.state || {})) state[k] = d.state[k];
+    return true;
+  }
+
+  return { units, update, order, garrison, pickBuilding, aim, fireMission, ignite, explode, face, setSelected, setStance, setHold, setGroup, setModel, state, start, save, load };
 }

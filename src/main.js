@@ -48,8 +48,22 @@ scene.add(slab);
 const nav = buildNav(M, data, world.buildings);
 // Styrkerne vælges i panelet øverst; "Start forfra" genindlæser siden med de valgte tal
 const count = (key, def) => { const v = parseInt(params.get(key) ?? ''); return Number.isFinite(v) ? clamp(v, 1, 500) : def; };
-const counts = { player: count('egne', 100), enemy: count('fjender', 100), side: params.get('start') === 'syd' ? 'syd' : 'nord', mode: params.get('fjende') === 'forsvar' ? 'forsvar' : 'angreb' };
+// Slaget gemmes i browseren, så det fortsætter, når siden åbnes igen. Afprøvninger gemmer ikke.
+const SAVE_KEY = 'wg-save';
+const testing = ['debug', 'auto', 'house', 'swap', 'blasts', 'burn'].some((k) => params.has(k)) && !params.has('keep');   // keep=1: afprøvning med gem
+let saved = null;
+if (!testing) try { saved = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null'); } catch {}
+// uden valg i adressen fortsætter det gemte slag med de styrker, det blev startet med
+const pick = (key, sk) => (params.has(key) || !saved ? params.get(key) : saved.counts[sk]);
+const counts = {
+  player: params.has('egne') || !saved ? count('egne', 100) : saved.counts.player,
+  enemy: params.has('fjender') || !saved ? count('fjender', 100) : saved.counts.enemy,
+  side: pick('start', 'side') === 'syd' ? 'syd' : 'nord',
+  mode: pick('fjende', 'mode') === 'forsvar' ? 'forsvar' : 'angreb',
+};
 const army = createUnits(scene, nav, data, rand, M, world, counts);
+const same = saved && ['player', 'enemy', 'side', 'mode'].every((k) => saved.counts[k] === counts[k]);
+const resumed = same && army.load(saved.battle);
 {
   const $ = (id) => document.getElementById(id);
   const el = $('setup'), own = $('nOwn'), foe = $('nFoe'), ownR = $('nOwnR'), foeR = $('nFoeR');
@@ -97,6 +111,8 @@ const army = createUnits(scene, nav, data, rand, M, world, counts);
   };
   paint();
   const restart = () => {
+    stopSaving = true;
+    try { localStorage.removeItem(SAVE_KEY); } catch {}
     const p = new URLSearchParams(location.search);
     p.set('egne', fix(own.value, counts.player)); p.set('fjender', fix(foe.value, counts.enemy));
     p.set('start', side); p.set('fjende', mode);
@@ -129,6 +145,8 @@ const cam = {
   dist: parseFloat(params.get('zoom') ?? '260'), want: 0,
   yaw: parseFloat(params.get('yaw') ?? '0'), wantYaw: 0,
 };
+// et gemt slag åbner, hvor kameraet var
+if (resumed && saved.cam && !params.has('x')) Object.assign(cam, saved.cam);
 if (params.has('x')) cam.x = parseFloat(params.get('x'));
 if (params.has('z')) cam.z = parseFloat(params.get('z'));
 cam.want = cam.dist; cam.wantYaw = cam.yaw;
@@ -456,6 +474,21 @@ combatBtn.addEventListener('click', () => {
   army.state.combat = !army.state.combat;
   setTog(combatBtn, army.state.combat ? 'til' : 'fra', army.state.combat);
 });
+setTog(fogBtn, army.state.fog ? 'til' : 'fra', army.state.fog);
+setTog(combatBtn, army.state.combat ? 'til' : 'fra', army.state.combat);
+
+// ---------- Gem slaget ----------
+// hvert 5. sekund og når siden lukkes eller skjules
+let stopSaving = testing;
+function saveGame() {
+  if (stopSaving) return;
+  try {
+    localStorage.setItem(SAVE_KEY, JSON.stringify({ counts, cam: { x: Math.round(cam.x), z: Math.round(cam.z), dist: Math.round(cam.dist), yaw: Math.round(cam.yaw * 100) / 100 }, battle: army.save() }));
+  } catch (e) { console.warn('Slaget kunne ikke gemmes', e); }
+}
+setInterval(saveGame, 5000);
+window.addEventListener('pagehide', saveGame);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveGame(); });
 
 // ---------- Løkke ----------
 // Hvad kan kameraet se af jorden? Det afgør hvilke fliser der skal bygges.
@@ -572,7 +605,7 @@ if (params.has('debug')) {
       shadowMap: !!sun.shadow.map, mapSize: sun.shadow.map ? [sun.shadow.map.width, sun.shadow.map.height] : null,
       sunPos: sun.position.toArray().map(Math.round), target: sun.target.position.toArray().map(Math.round),
       ext: shadowExt, calls: renderer.info.render.calls, tris: renderer.info.render.triangles, world: world.stats(), title: document.title,
-      moving: players.filter((u) => u.path).length, fireLog, house: testHouse && { fire: !!testHouse.fire, burnt: !!testHouse.burnt, t: testHouse.fire && testHouse.fire.t, char: testHouse.char, ruin: !!testHouse.ruin, refs: testHouse.refs && testHouse.refs.length }, housed: players.filter((u) => u.in).length, shellsLeft: army.units.filter((u) => u.role === 'mortar').reduce((a, u) => a + u.ammo, 0), entering: players.filter((u) => u.enter).length, simMs, foe: (() => { const f = army.units.filter((u) => u.team === 'enemy' && u.alive); return { alive: f.length, z: Math.round(f.reduce((a, u) => a + u.z, 0) / (f.length || 1)), moving: f.filter((u) => u.path).length, fighting: f.filter((u) => u.target).length }; })(), state: army.state, broken: army.units.filter((u) => u.broken).length, shocked: army.units.filter((u) => u.alive && u.shock > 0.3).length, ghosts: army.units.filter((u) => u.ghost && u.ghost.visible).length, alive: army.units.filter((u) => u.alive).length, aliveP: players.filter((u) => u.alive).length, pos: players.map((u) => [Math.round(u.x), Math.round(u.z), u.path ? 1 : 0].join('/')).join(' '), firstPlayer: [players[0].x, players[0].z].map(Math.round), start: army.start,
+      moving: players.filter((u) => u.path).length, resumed, saveKB: Math.round((localStorage.getItem(SAVE_KEY) || '').length / 1024), deadP: players.filter((u) => !u.alive).length, posHash: players.reduce((a, u) => a + u.x + u.z, 0).toFixed(1), craters: 0, fireLog, house: testHouse && { fire: !!testHouse.fire, burnt: !!testHouse.burnt, t: testHouse.fire && testHouse.fire.t, char: testHouse.char, ruin: !!testHouse.ruin, refs: testHouse.refs && testHouse.refs.length }, housed: players.filter((u) => u.in).length, shellsLeft: army.units.filter((u) => u.role === 'mortar').reduce((a, u) => a + u.ammo, 0), entering: players.filter((u) => u.enter).length, simMs, foe: (() => { const f = army.units.filter((u) => u.team === 'enemy' && u.alive); return { alive: f.length, z: Math.round(f.reduce((a, u) => a + u.z, 0) / (f.length || 1)), moving: f.filter((u) => u.path).length, fighting: f.filter((u) => u.target).length }; })(), state: army.state, broken: army.units.filter((u) => u.broken).length, shocked: army.units.filter((u) => u.alive && u.shock > 0.3).length, ghosts: army.units.filter((u) => u.ghost && u.ghost.visible).length, alive: army.units.filter((u) => u.alive).length, aliveP: players.filter((u) => u.alive).length, pos: players.map((u) => [Math.round(u.x), Math.round(u.z), u.path ? 1 : 0].join('/')).join(' '), firstPlayer: [players[0].x, players[0].z].map(Math.round), start: army.start,
     });
     document.body.appendChild(el);
   }, parseFloat(params.get('debug')) || 1000);
