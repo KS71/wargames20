@@ -2,10 +2,11 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { clamp, smoothstep, pointInPoly, polyBounds } from './util.js';
-import { windowSlots, charBuilding } from './buildings.js';
+import { windowSlots, charBuilding, wallAt, windowAt, windowsNear } from './buildings.js';
 import { createFire, FLAME, SMOKE, EMBER } from './fire.js';
 import { createCraters } from './crater.js';
-import { PALETTES, poseRig } from './soldier.js';
+import { PALETTES, poseRig, poseFall } from './soldier.js';
+import { createMarks } from './marks.js';
 
 const SCALE = 1.5;
 // Roller. acc = træfchance pr. skud, supp = hvor meget ét skud trykker målet ned (0..1),
@@ -18,6 +19,13 @@ export const ROLES = {
 };
 // Morter: skyder i en høj bue over huse. Granaterne lander tilfældigt inden for en cirkel, der vokser med afstanden.
 export const MORTAR = { min: 70, max: 650, blast: 10, reload: 5, setup: 2.5, salvo: 3, ammo: 18, fire: 0.5, burn: 75 };
+// Håndgranater kastes af riffelskytter (og morterfolk) mod fjender i hård dækning, liggende eller i huse.
+// Røggranater lægger en sky, ingen kan se igennem; de kastes kun på ordre (fjenden bruger dem selv under beskydning).
+export const GRENADE = { range: 32, min: 7, blast: 6.5, cool: 7 };
+export const SMOKESCREEN = { range: 32, r: 10, life: 55, grow: 4, fade: 8 };
+const LOADOUT = { rifle: [2, 1], mg: [0, 0], sniper: [0, 1], mortar: [1, 1] };      // [håndgranater, røggranater]
+const SHELL = { R: MORTAR.blast, crater: [2, 1.4], fire: MORTAR.fire, power: 1, scar: 9 };
+const FRAG = { R: GRENADE.blast, crater: [0.75, 0.3], fire: 0.05, power: 0.55, scar: 3.4 };
 const PINNED = 0.65;        // over dette niveau er soldaten nedkæmpet: han kaster sig ned og kan knap skyde igen
 const COVER_MUL = [1, 0.6, 0.4];   // ingen dækning, hæk (skjul), hård dækning (bil, hushjørne)
 const CONCEAL = [0.8, 0.45, 0.22]; // hvor langt væk en stillestående soldat opdages, som andel af fjendens synsvidde
@@ -100,7 +108,7 @@ function glowTexture() {
 }
 
 export function createUnits(scene, nav, data, rand, map, world, counts = { player: 100, enemy: 100 }) {
-  const units = [];
+  const units = [], api = { onBlast: null };      // onBlast(x, z, styrke): kaldes ved hver eksplosion (kamerarystelse)
   const ringGeo = new THREE.RingGeometry(0.62, 0.8, 28).rotateX(-Math.PI / 2);
   // Våbenmærke på ringen, så tunge våben kan findes i mængden:
   // maskingevær = tre brede gulgrønne buer, finskytte = fire lilla streger som et sigtekorn. Riffel har ingen.
@@ -184,10 +192,11 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
       shock: 0, broken: false, dirA: 0, tA: -99, dirB: 0, tB: -99, threatDir: 0, threatT: -99, baseFace: face, sweep: rand() * 6,
       group: 0, queue: [], dest: null, ghost: null, ghostT: -99, heardT: -99, cone,
       mcool: 0, ammo: role === 'mortar' ? MORTAR.ammo : 0, mission: null, tube: null,
+      frags: LOADOUT[role][0], smokes: LOADOUT[role][1], grenT: -99, grenIn: -99,
       role, w: ROLES[role], supp: 0, lastIncoming: -99, alertT: -99, firedT: -99, hold: false, burst: 0, still: 9, spotted: false, posture: 0, suppRing,
       team, g, body, rig: null, ring, marker, x, z, face, faceTo: face, path: null, pi: 0, speed: ROLES[role].speed,
       hp: HP, surpriseT: -99, alive: true, fall: 0, selected: false, cool: rand() * 1.5, scan: rand() * 0.3, target: null, moving: false,
-      stance: 0, anim: { phase: rand() * 6, move: 0, aim: 0, kick: 0, kneel: 0, prone: 0 },
+      stance: 0, anim: { phase: rand() * 6, move: 0, aim: 0, kick: 0, kneel: 0, prone: 0, flinch: 0, throw: 0 },
     };
     body.rotation.y = face;
     u.tube = tube;
@@ -268,7 +277,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
   const glow = glowTexture();
   const tracers = [], puffs = [];
   const tracerGeo = new THREE.BoxGeometry(0.09, 0.09, 1);
-  const tracerMat = new THREE.MeshBasicMaterial({ color: '#ffe7a0', toneMapped: false });
+  const tracerMat = new THREE.MeshBasicMaterial({ color: new THREE.Color('#ffe7a0').multiplyScalar(3.2), toneMapped: false });
   function tracer(ax, ay, az, bx, by, bz) {
     let t = tracers.find((t) => !t.mesh.visible);
     if (!t) { if (tracers.length > 60) return; t = { mesh: new THREE.Mesh(tracerGeo, tracerMat) }; scene.add(t.mesh); tracers.push(t); }
@@ -289,6 +298,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
       puffs.push(p);
     }
     p.s.material.color.set(color);
+    if (additive) p.s.material.color.multiplyScalar(2.6);      // lysglimt gløder
     p.s.position.set(x, y, z);
     p.s.visible = true;
     p.t = 0; p.life = life; p.size = size;
@@ -302,6 +312,22 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
 
   const state = { combat: true, fog: true, fires: 0, breaks: 0, rallies: 0, heard: 0, ghosts: 0 };
   let spotTimer = 0, now = 0;
+  // Røgskyer: { x, z, t, r }. En sigtelinje, der går gennem en sky, er spærret (undtagen på helt klos hold).
+  const smokes = [];
+  function smoked(ax, az, bx, bz) {
+    if (!smokes.length) return false;
+    const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz;
+    if (l2 < 49) return false;
+    for (const s of smokes) {
+      if (s.r < 1.5) continue;
+      const t = clamp(((s.x - ax) * dx + (s.z - az) * dz) / l2, 0, 1), ex = ax + dx * t - s.x, ez = az + dz * t - s.z;
+      if (ex * ex + ez * ez < s.r * s.r) return true;
+    }
+    return false;
+  }
+  const sees = (ax, az, bx, bz) => nav.los(ax, az, bx, bz) && !smoked(ax, az, bx, bz);
+  const cam = { x: 0, z: 0, d: 300 };      // hvor kameraet kigger; effekter langt derfra springes over
+  const nearCam = (x, z) => { const r = Math.max(380, cam.d * 1.7); return Math.abs(x - cam.x) < r && Math.abs(z - cam.z) < r; };
   const angDiff = (a, b) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d; };
 
   // "Sidst set her": et mærke, hvor en fjende forsvandt ud af syne
@@ -629,6 +655,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
   // ---------- Morterer, eksplosioner og brand ----------
   const shells = [], burning = [], burnt = [];
   const addCrater = createCraters(scene);
+  const marks = createMarks(scene);
   const sootMat = new THREE.MeshBasicMaterial({ color: '#0d0c0b', transparent: true, opacity: 0.85, depthWrite: false, side: THREE.DoubleSide });
   // sigtemærker: cirklen granaterne lander i, og en ring der viser morterernes rækkevidde
   const aimMat = new THREE.MeshBasicMaterial({ color: '#ff9d3c', transparent: true, opacity: 0.85, depthWrite: false, depthTest: false, toneMapped: false });
@@ -639,8 +666,16 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
   for (const m of [aimRing, aimDisc, rangeRing]) { m.position.y = 0.3; m.renderOrder = 18; m.visible = false; scene.add(m); }
   const spreadAt = (d) => 5 + 0.03 * d;
   const mortarsOf = (list) => list.filter((u) => u.alive && !u.broken && u.role === 'mortar');
-  // Viser sigtet for de valgte morterer. Uden x skjules det.
-  function aim(list, x, z) {
+  // Viser sigtet for de valgte morterer (eller for et kast: mode = 'frag' / 'smoke'). Uden x skjules det.
+  function aim(list, x, z, mode = 'mortar') {
+    if (mode !== 'mortar' && x !== undefined && x !== null) {
+      const smoke = mode === 'smoke', ok = throwers(list, x, z, mode).length > 0, r = smoke ? SMOKESCREEN.r : GRENADE.blast;
+      aimRing.visible = aimDisc.visible = true; rangeRing.visible = false;
+      aimRing.position.set(x, 0.3, z); aimDisc.position.set(x, 0.3, z);
+      aimRing.scale.setScalar(r); aimDisc.scale.setScalar(r);
+      aimMat.color.set(ok ? (smoke ? '#dfe7ea' : '#ff9d3c') : '#ff4d3d'); aimFill.color.copy(aimMat.color);
+      return;
+    }
     const ms = x === undefined || x === null ? [] : mortarsOf(list);
     aimRing.visible = aimDisc.visible = rangeRing.visible = ms.length > 0;
     if (!ms.length) return;
@@ -678,13 +713,66 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     puff(u.x + dx * 1.6, 2.4, u.z + dz * 1.6, '#b9b3a6', 3.5, 0.9, false);
     tracer(u.x + dx * 1.6, 2.2, u.z + dz * 1.6, u.x + dx * 7, 16, u.z + dz * 7);
   }
-  function explode(x, z) {
-    const hb = buildingAt(x, z, 0), R = MORTAR.blast, far = R * 2.5, y = hb ? topOf(hb) : 0.6;
-    puff(x, y + 1, z, '#ffd27a', 16, 0.28, true);
-    puff(x, y + 1.5, z, '#5d564d', 11, 1.6, false);
-    puff(x + 1.5, y + 0.8, z - 1, '#8a8072', 8, 1.2, false);
+  // ---------- Eksplosioner ----------
+  // Trykbølge på jorden og et kort lysglimt, der kaster lys på huse og træer
+  const waves = [], flashes = [0, 1].map(() => { const l = new THREE.PointLight('#ffb264', 0, 70, 2); l.userData.t = 1; scene.add(l); return l; });
+  const waveGeo = new THREE.RingGeometry(0.86, 1, 40).rotateX(-Math.PI / 2);
+  function blastFx(x, y, z, pw, roof) {
+    puff(x, y + 1, z, '#ffd27a', 17 * pw, 0.3, true);
+    if (!nearCam(x, z)) return;
+    const l = flashes.reduce((a, c) => (c.userData.t > a.userData.t ? c : a));
+    l.position.set(x, y + 3, z); l.userData.t = 0; l.userData.p = pw;
+    let w = waves.find((w) => !w.m.visible);
+    if (!w && waves.length < 8) { w = { m: new THREE.Mesh(waveGeo, new THREE.MeshBasicMaterial({ color: '#fff4dc', transparent: true, opacity: 0, depthWrite: false })) }; w.m.renderOrder = 3; scene.add(w.m); waves.push(w); }
+    if (w && !roof) { w.m.visible = true; w.m.position.set(x, 0.2, z); w.t = 0; w.r = 13 * pw; }
+    // ildkugle
+    for (let i = 0; i < 7 * pw; i++) fire.emit(FLAME, x + (rand() - 0.5) * 3 * pw, y + rand() * 0.8, z + (rand() - 0.5) * 3 * pw, { w: (4 + rand() * 3.5) * pw, h: (5 + rand() * 5) * pw, life: 0.3 + rand() * 0.3, vy: 3 + rand() * 4 });
+    // jord og støv slynges op og ud, og en mørk røgsøjle bliver hængende
+    const dust = roof ? SMOKE_GREY : DUST;
+    for (let i = 0; i < 12 * pw; i++) {
+      const a = rand() * 6.283, sp = (2 + rand() * 7) * pw;
+      fire.emit(SMOKE, x + Math.cos(a) * 1.2, y + 0.4 + rand(), z + Math.sin(a) * 1.2, { w: (2.4 + rand() * 2.6) * pw, grow: 2.6, life: 2 + rand() * 2.2, vx: Math.cos(a) * sp, vy: (4 + rand() * 9) * pw, vz: Math.sin(a) * sp, col: dust, k: 0.85 });
+    }
+    for (let i = 0; i < 5 * pw; i++) fire.emit(SMOKE, x + (rand() - 0.5) * 2, y + 1 + rand() * 2, z + (rand() - 0.5) * 2, { w: (3.5 + rand() * 3) * pw, grow: 2.4, life: 4 + rand() * 3, vy: 2.5 + rand() * 3, col: SMOKE_BLACK, k: 0.8 });
+    // gnister og glødende stumper
+    for (let i = 0; i < 18 * pw; i++) {
+      const a = rand() * 6.283, sp = 4 + rand() * 13;
+      fire.emit(EMBER, x, y + 0.5, z, { w: 0.2 + rand() * 0.25, life: 0.5 + rand() * 0.9, vx: Math.cos(a) * sp, vy: 5 + rand() * 12, vz: Math.sin(a) * sp, col: EMBER_COL });
+    }
+  }
+  // Ruder inden for r meter af et brag knuses
+  function breakPane(b, w) {
+    if (!b.broken) b.broken = new Set();
+    if (b.broken.has(w.key)) return;
+    b.broken.add(w.key);
+    marks.glass(w.x, w.y, w.z, w.nx, w.nz, w.w, w.h, b);
+  }
+  function shatter(x, z, r) {
+    const seen = new Set();
+    for (let iz = Math.floor((z - r) / HC); iz <= Math.floor((z + r) / HC); iz++) for (let ix = Math.floor((x - r) / HC); ix <= Math.floor((x + r) / HC); ix++) {
+      for (const b of houseCells.get(hkey(ix, iz)) || []) {
+        if (seen.has(b) || b.ruin) continue;
+        seen.add(b);
+        for (const w of windowsNear(b, x, z, r)) breakPane(b, w);
+      }
+    }
+  }
+  // Et skud slår ind i en husmur ved (x, z) i retningen (dx, dz): et hul i pudset, eller en knust rude
+  function wallMark(x, z, dx, dz) {
+    const b = buildingAt(x + dx * 0.4, z + dz * 0.4, 0);
+    if (!b || b.ruin) return;
+    const w = wallAt(b, x, z);
+    if (!w || Math.hypot(w.x - x, w.z - z) > 1.2) return;
+    const y = 0.35 + rand() * Math.min(b.o.wallH - 0.5, 3);
+    const pane = windowAt(b, w, y);
+    if (pane) breakPane(b, pane); else marks.hole(w.x, y, w.z, w.nx, w.nz, 0.3 + rand() * 0.32, b);
+  }
+  // o = SHELL (mortergranat) eller FRAG (håndgranat); o.inside: kastet ind ad et vindue
+  function explode(x, z, o = SHELL) {
+    const hb = buildingAt(x, z, 0), R = o.R, far = R * 2.5, y = hb ? (o.inside ? 1.2 : topOf(hb)) : 0.6;
+    blastFx(x, y, z, o.power, !!hb && !o.inside);
     if (!hb && !nav.isBlocked(x, z)) {
-      addCrater(x, z, 2 + rand() * 1.4, rand);
+      addCrater(x, z, o.crater[0] + rand() * o.crater[1], rand);
     }
     for (const e of units) {
       if (!e.alive) continue;
@@ -694,13 +782,17 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
       const prot = e.in ? (e.inB === hb ? 1 : 0.2) : hb ? 0.3 : 1;
       if (d < R) {
         const p = (1 - d / R) * prot * (e.posture === 2 ? 0.55 : 1);
-        if (rand() < p * 1.3) { e.hp -= p > 0.55 ? 3 : p > 0.25 ? 2 : 1; if (e.hp <= 0) { kill(e); continue; } }
+        if (rand() < p * 1.3) { e.hp -= p > 0.55 ? 3 : p > 0.25 ? 2 : 1; if (e.hp <= 0) { kill(e, false, { x, z, blast: o.power }); continue; } e.anim.flinch = 1; }
       }
       const k = prot * (1 - d / far);
       suppress(e, 0.7 * k, { x, z });
       addShock(e, 0.35 * k);
     }
-    if (hb && rand() < MORTAR.fire) ignite(hb);
+    if (hb && rand() < o.fire) ignite(hb);
+    // slagets spor: knuste ruder, væltede hegn og lygtepæle, afsvedne træer, og biler der bryder i brand
+    shatter(x, z, R * (o.inside ? 1 : 1.7));
+    if (!o.inside) for (const c of world.scar(x, z, hb ? o.scar * 0.55 : o.scar)) wrecks.push({ x: c.x, z: c.z, t: 0, e: [0, 0], seed: rand() * 9 });
+    if (api.onBlast) api.onBlast(x, z, o.power);
   }
   // Huset bryder i brand: alle derinde flygter ud, og ingen kan gå ind
   function ignite(b, t0 = 0) {
@@ -743,6 +835,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
   // Taget styrter sammen: huset bliver til en ruin, og en sky af gnister og støv står op
   function collapse(b) {
     b.ruin = true;
+    marks.clear(b);
     charBuilding(b, 1);
     world.rebuildBuilding(b);
     const f = b.fire, top = b.o.wallH;
@@ -799,7 +892,117 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
       fire.emit(EMBER, x, top, z, { w: 0.22 + rand() * 0.2, life: 1.5 + rand() * 2, vx: (rand() - 0.5) * 2, vy: 4 + rand() * 6, vz: (rand() - 0.5) * 2, col: EMBER_COL });
     }
   }
+  // ---------- Håndgranater og røg ----------
+  const wrecks = [];        // bilvrag, der brænder ud
+  const flying = [];        // granater i luften eller liggende med brændende lunte
+  const grenadeMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.2 });
+  const smokeRingMat = new THREE.MeshBasicMaterial({ color: '#e8eef0', transparent: true, opacity: 0.2, depthWrite: false });
+  const smokeRingGeo = new THREE.RingGeometry(0.965, 1, 56).rotateX(-Math.PI / 2);
+  const SMOKE_WHITE = [0.4, 0.41, 0.41];
+  const friendsNear = (team, x, z, r) => units.some((o) => o.alive && o.team === team && (o.x - x) ** 2 + (o.z - z) ** 2 < r * r);
+  // Hvem i listen kan kaste til (x, z)? Nærmeste først.
+  function throwers(list, x, z, kind) {
+    const smoke = kind === 'smoke', range = smoke ? SMOKESCREEN.range : GRENADE.range, min = smoke ? 3 : GRENADE.min;
+    return list.filter((u) => u.alive && !u.broken && (smoke ? u.smokes : u.frags) > 0 && now - u.grenT > 1.5)
+      .map((u) => [Math.hypot(u.x - x, u.z - z), u]).filter(([d]) => d >= min && d <= range).sort((a, b) => a[0] - b[0]).map(([, u]) => u);
+  }
+  // Soldaten kaster mod (x, z). Granaten kan ikke flyve gennem huse: den falder ned foran muren,
+  // medmindre der kastes fra klos hold ind i et hus med vinduer – så ryger den ind ad vinduet.
+  function toss(u, x, z, kind) {
+    const d0 = Math.hypot(x - u.x, z - u.z) || 1, err = 0.5 + d0 * 0.045;
+    x += (rand() - 0.5) * 2 * err; z += (rand() - 0.5) * 2 * err;
+    const dx = (x - u.x) / d0, dz = (z - u.z) / d0;
+    let inside = false;
+    const t = nav.rayHit(u.x, u.z, x, z, u.in ? 1.3 : 0.4, 0);
+    if (t < 1) {
+      const wx = u.x + (x - u.x) * t, wz = u.z + (z - u.z) * t, b = buildingAt(wx + dx * 0.5, wz + dz * 0.5, 0);
+      if (b && !b.ruin && !b.fire && buildingAt(x, z, 0) === b && t * d0 < 24) { inside = true; x = wx + dx * Math.min(2.2, d0 * (1 - t)); z = wz + dz * Math.min(2.2, d0 * (1 - t)); wallMark(wx, wz, dx, dz); }
+      else { x = wx - dx * 1.3; z = wz - dz * 1.3; }
+    }
+    const d = Math.hypot(x - u.x, z - u.z);
+    let f = flying.find((f) => !f.live && f.kind === kind);
+    if (!f) { f = { mesh: new THREE.Mesh(world.props[kind === 'smoke' ? 'smoke_can' : 'grenade'], grenadeMat), kind }; f.mesh.scale.setScalar(3.2); f.mesh.castShadow = true; scene.add(f.mesh); flying.push(f); }
+    f.mesh.visible = false;
+    Object.assign(f, { ax: u.x + dx * 0.6, az: u.z + dz * 0.6, bx: x, bz: z, t: -0.28, T: 0.55 + d / 30, h: 1.6 + d * 0.17, fuse: kind === 'smoke' ? 0.25 : 0.45 + rand() * 0.4, inside, team: u.team, live: true });
+    if (kind === 'smoke') u.smokes--; else u.frags--;
+    u.grenT = now; u.anim.throw = 1;
+    u.cool = Math.max(u.cool, 1.1);
+    if (!u.moving) u.faceTo = Math.atan2(dx, dz);
+    return true;
+  }
+  // Ordre fra spilleren: de nærmeste af de valgte soldater kaster (to håndgranater eller én røggranat pr. klik)
+  function throwOrder(list, x, z, kind) {
+    const have = list.filter((u) => u.alive && !u.broken && (kind === 'smoke' ? u.smokes : u.frags) > 0).length;
+    const can = throwers(list, x, z, kind);
+    let thrown = 0;
+    for (const u of can.slice(0, kind === 'smoke' ? 1 : 2)) if (toss(u, x, z, kind)) thrown++;
+    return { thrown, have, near: can.length };
+  }
+  function popSmoke(x, z, t = 0) {
+    const ring = new THREE.Mesh(smokeRingGeo, smokeRingMat);
+    ring.position.set(x, 0.16, z); ring.renderOrder = 2; ring.scale.setScalar(0.01);
+    scene.add(ring);
+    smokes.push({ x, z, t, r: 0, e: 0, ring });
+  }
+  function updateGrenades(dt) {
+    for (const f of flying) {
+      if (!f.live) continue;
+      f.t += dt;
+      if (f.t < 0) continue;                    // armen svinger stadig
+      const k = Math.min(1, f.t / f.T);
+      f.mesh.visible = true;
+      f.mesh.position.set(f.ax + (f.bx - f.ax) * k, 2.3 * (1 - k) + 0.16 * k + 4 * f.h * k * (1 - k), f.az + (f.bz - f.az) * k);
+      if (k < 1) { f.mesh.rotation.x += dt * 11; f.mesh.rotation.z += dt * 7; }
+      if (f.t >= f.T + f.fuse) {
+        f.live = false; f.mesh.visible = false;
+        if (f.kind === 'smoke') { popSmoke(f.bx, f.bz); puff(f.bx, 0.8, f.bz, '#e9eef0', 3, 0.5, false); }
+        else explode(f.bx, f.bz, { ...FRAG, inside: f.inside });
+      }
+    }
+    for (let i = smokes.length - 1; i >= 0; i--) {
+      const s = smokes[i], S = SMOKESCREEN;
+      s.t += dt;
+      if (s.t >= S.life) { scene.remove(s.ring); smokes.splice(i, 1); continue; }
+      const k = Math.min(1, s.t / S.grow) * Math.min(1, (S.life - s.t) / S.fade);
+      s.r = S.r * k;
+      s.ring.scale.setScalar(Math.max(0.01, s.r));
+      // skyen holdes tæt af nye røgtotter; i starten vælter røgen ud af dåsen
+      s.e += dt * (s.t < 3 ? 16 : 9) * Math.max(0.25, k);
+      while (s.e >= 1) {
+        s.e--;
+        const a = rand() * 6.283, d = Math.sqrt(rand()) * s.r * 0.78;
+        fire.emit(SMOKE, s.x + Math.cos(a) * d, 0.8 + rand() * 2.4, s.z + Math.sin(a) * d, { w: 5 + rand() * 4.5, grow: 0.9, life: 5.5 + rand() * 3, vx: Math.cos(a) * 0.5, vy: 0.5 + rand() * 0.7, vz: Math.sin(a) * 0.5, col: SMOKE_WHITE, k: 0.86 });
+      }
+    }
+    for (let i = wrecks.length - 1; i >= 0; i--) {
+      const w = wrecks[i];
+      w.t += dt;
+      if (w.t > 46) { wrecks.splice(i, 1); continue; }
+      if (!nearCam(w.x, w.z)) continue;
+      const k = Math.min(1, w.t / 2) * Math.min(1, (46 - w.t) / 14);
+      w.e[0] += dt * 7 * k; w.e[1] += dt * 2.2 * Math.max(0.35, k);
+      while (w.e[0] >= 1) { w.e[0]--; fire.emit(FLAME, w.x + (rand() - 0.5) * 2.4, 0.7 + rand() * 0.6, w.z + (rand() - 0.5) * 2.4, { w: 1.5 + rand() * 1.6, h: 2.6 + rand() * 2.2, life: 0.6 + rand() * 0.5, vy: 1.2 + rand() * 1.5 }); }
+      while (w.e[1] >= 1) { w.e[1]--; fire.emit(SMOKE, w.x + (rand() - 0.5) * 1.5, 2 + rand(), w.z + (rand() - 0.5) * 1.5, { w: 2.6 + rand() * 2, grow: 3, life: 6 + rand() * 3, vy: 3 + rand() * 2, col: SMOKE_BLACK, k: 0.85 }); }
+    }
+    for (const w of waves) {
+      if (!w.m.visible) continue;
+      w.t += dt * 2.6;
+      if (w.t >= 1) { w.m.visible = false; continue; }
+      w.m.scale.setScalar(1 + w.r * Math.sqrt(w.t));
+      w.m.material.opacity = 0.5 * (1 - w.t) * (1 - w.t);
+    }
+    for (const l of flashes) { l.userData.t = Math.min(1, l.userData.t + dt * 4.5); l.intensity = 1500 * (l.userData.p || 1) * (1 - l.userData.t) ** 2; }
+  }
+  // Varmekilder til efterbehandlingen: brændende huse og bilvrag
+  function heat() {
+    const out = [];
+    for (const b of burning) out.push({ x: b.box.cx, y: topOf(b) * 0.6, z: b.box.cz, size: b.fire.size, k: Math.min(1, b.fire.t / 6) * Math.min(1, (MORTAR.burn - b.fire.t) / 10) });
+    for (const w of wrecks) out.push({ x: w.x, y: 1.5, z: w.z, size: 6, k: Math.min(1, w.t / 2) * Math.min(1, (46 - w.t) / 14) });
+    return out.filter((f) => f.k > 0.05).sort((p, q) => Math.hypot(p.x - cam.x, p.z - cam.z) - Math.hypot(q.x - cam.x, q.z - cam.z));
+  }
+
   function updateFire(dt, camDist, camX, camZ) {
+    updateGrenades(dt);
     for (let i = shells.length - 1; i >= 0; i--) {
       const s = shells[i];
       s.t -= dt;
@@ -877,6 +1080,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
   }
 
   function update(dt, camDist, camX = 0, camZ = 0) {
+    cam.x = camX; cam.z = camZ; cam.d = camDist;
     if (dt > 0) { advanceEnemy(); updateFire(dt, camDist, camX, camZ); }
     const poseRange = Math.max(200, camDist * 1.3);   // soldater langt uden for billedet animeres ikke
     now += dt;
@@ -898,7 +1102,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
           if (loud) f = Math.max(f, 0.5);
           if (o.broken) f *= 0.5;
           const rf = Math.max(15, r * f);
-          if (d2 < rf * rf && nav.los(o.x, o.z, e.x, e.z)) { seen = true; break; }
+          if (d2 < rf * rf && sees(o.x, o.z, e.x, e.z)) { seen = true; break; }
         }
         if (e.team === 'enemy' && state.fog) { if (seen) setGhost(e, false); else if (e.spotted) setGhost(e, true); }
         e.spotted = seen;
@@ -910,17 +1114,41 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     for (const u of units) {
       if (!u.alive) {
         if (u.fall < 1) {
-          u.fall = Math.min(1, u.fall + dt * 2.6);
-          // en liggende soldat bliver liggende; andre falder bagover
-          const k = 1 - u.deadProne, f2 = u.fall * u.fall;
-          // en død soldat ruller om på siden, så han ikke ligner en levende i liggende stilling
-          u.body.rotation.x = -f2 * 1.5 * k;
-          u.body.rotation.z = f2 * u.deadRoll * (u.deadProne ? 1.35 : 0.6);
-          u.body.position.y = u.fall * (0.16 * k + 0.12 * u.deadProne);
-          const a = u.anim;
-          a.move = 0; a.aim *= 1 - u.fall; a.kneel *= 1 - u.fall; a.prone = u.deadProne;
-          if (u.rig) poseRig(u.rig, a);
-          if (u.fall >= 1) placePool(u);
+          u.fall = Math.min(1, u.fall + dt * (u.throwH ? 1.15 : 1.55));
+          // kroppen vælter som et træ: først langsomt, så hurtigere, og den giver sig lidt, når den rammer jorden
+          const k = u.fall, hit = 0.82, g = Math.min(1, (k / hit) ** 2) * (k > hit ? 1 - 0.07 * Math.sin((Math.PI * (k - hit)) / (1 - hit)) : 1);
+          const a = u.anim, kind = u.deadKind || 0;
+          a.move = 0; a.aim *= 1 - k; a.flinch = 0; a.throw = 0; a.prone = u.deadProne;
+          if (u.deadProne) {
+            // en liggende soldat bliver liggende, men ruller om på siden, så han ikke ligner en levende
+            u.body.rotation.x = 0;
+            u.body.rotation.z = g * u.deadRoll * 1.35;
+            u.body.position.y = g * 0.12;
+          } else if (kind === 2) {
+            // synker i knæ og vælter om på siden
+            a.kneel = Math.max(a.kneel, Math.min(1, k * 3.2));
+            const r = Math.max(0, (k - 0.22) / 0.78), g2 = Math.min(1, (r / hit) ** 2) * (r > hit ? 1 - 0.07 * Math.sin((Math.PI * (r - hit)) / (1 - hit)) : 1);
+            u.body.rotation.x = 0.22 * g2;
+            u.body.rotation.z = g2 * u.deadRoll * 1.47;
+            u.body.position.y = g2 * 0.3;
+          } else {
+            a.kneel *= 1 - k;
+            u.body.rotation.x = (kind === 1 ? 1.5 : -1.5) * g;
+            u.body.rotation.z = 0.12 * g * u.deadRoll;
+            u.body.position.y = g * (kind === 1 ? 0.26 : 0.4);
+          }
+          // slynget væk af en eksplosion
+          if (u.throwH) {
+            const e = 1 - (1 - k) * (1 - k);
+            u.body.position.x = u.throwX * e; u.body.position.z = u.throwZ * e;
+            u.body.position.y += u.throwH * Math.sin(Math.PI * Math.min(1, k * 1.15));
+            u.body.rotation.y = u.deadFace + u.spin * e;
+          }
+          if (u.rig) poseFall(u.rig, a, k, kind, u.deadRoll);
+          if (u.fall >= 1) {
+            if (u.throwH) { u.x += u.throwX; u.z += u.throwZ; u.body.position.x = u.body.position.z = 0; u.throwH = 0; u.g.position.set(u.x, 0, u.z); }
+            placePool(u);
+          }
         } else if (u.pool && u.pool.scale.x < u.poolSize) {
           u.pool.scale.setScalar(Math.min(u.poolSize, u.pool.scale.x + dt * 0.12));   // blodpølen breder sig langsomt
         }
@@ -984,7 +1212,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
           for (const e of units) {
             if (!e.alive || e.team === u.team || !e.spotted) continue;
             const d = Math.hypot(e.x - u.x, e.z - u.z);
-            if (d < bd && nav.los(u.x, u.z, e.x, e.z)) { bd = d; best = e; }
+            if (d < bd && sees(u.x, u.z, e.x, e.z)) { bd = d; best = e; }
           }
           // et nyt mål uden for synsfeltet koster et øjebliks reaktionstid
           if (best && best !== u.target && Math.abs(angDiff(u.face, Math.atan2(best.x - u.x, best.z - u.z))) > FOV_FRONT) u.cool = Math.max(u.cool, 0.8);
@@ -1003,7 +1231,13 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
           aiming = !holding && (w.moveFire || !u.moving);
           if (!u.moving && !holding) u.faceTo = aim;
           // sigtelinjen prøves igen i skudøjeblikket: er der kommet en bygning imellem, opgives målet
-          if (u.cool <= 0 && !nav.los(u.x, u.z, e.x, e.z)) { u.target = null; u.scan = 0; }
+          if (u.cool <= 0 && !sees(u.x, u.z, e.x, e.z)) { u.target = null; u.scan = 0; }
+          else if (dt > 0 && u.cool <= 0 && !holding && !stunned && ready && u.frags > 0 && dist < GRENADE.range && dist > GRENADE.min && now - u.grenT > GRENADE.cool && now - e.grenIn > 3.5
+            && st < 2 && (e.in || e.posture === 2 || coverOf(e, u) === 2) && rand() < 0.45 && !friendsNear(u.team, e.x, e.z, GRENADE.blast + 2.5)) {
+            // fjenden sidder godt i dækning tæt på: en håndgranat gør mere end rifler
+            toss(u, e.in ? e.x - e.in.nx * 1.2 : e.x, e.in ? e.z - e.in.nz * 1.2 : e.z, 'frag');      // ind ad vinduet til den, der står bag det
+            e.grenIn = now;
+          }
           else if (dt > 0 && u.cool <= 0 && !holding && !stunned && ready && (u.moving || Math.abs(angDiff(u.face, aim)) < 0.35)) {
             if (u.burst <= 0) u.burst = w.burst[0] + Math.floor(rand() * (w.burst[1] - w.burst[0] + 1));
             u.burst--;
@@ -1018,6 +1252,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
             const off = Math.abs(angDiff(e.face, Math.atan2(u.x - e.x, u.z - e.z)));
             const flank = off > FOV_SIDE ? 1.5 : off > FOV_FRONT ? 1.2 : 1;                  // ild i siden eller ryggen
             hearShot(u);
+            if (!u.in) { const ca = aim - 1.5 + (rand() - 0.5), cd = 0.7 + rand() * 0.9; marks.casing(u.x + Math.sin(ca) * cd, u.z + Math.cos(ca) * cd, rand() * 6.283); }
             const chance = w.acc * (u.moving ? 0.4 : STEADY[st]) * (u.role === 'mg' && st === 2 ? 1.4 : 1) * (e.moving ? 0.7 : 1)
               * COVER[ep] * COVER_MUL[cv] * (1 - 0.4 * (dist / w.range)) * (1 - 0.8 * u.supp) * surprise * flank;
             const hit = rand() < Math.min(0.9, chance);
@@ -1041,12 +1276,14 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
               tracer(mx, my, mz, e.x, BODY_Y[ep] * SCALE, e.z);
               e.hp -= w.dmg;
               puff(e.x, BODY_Y[ep] * SCALE, e.z, '#b9aa92', 2.2, 0.35, false);
-              if (e.hp <= 0) kill(e);
+              if (e.in && rand() < 0.5) wallMark(e.in.wx + (rand() - 0.5) * 0.6, e.in.wz + (rand() - 0.5) * 0.6, -e.in.nx, -e.in.nz);
+              if (e.hp <= 0) kill(e, false, u); else e.anim.flinch = 1;
             } else if (cv && rand() < 0.6) {
               // skuddet går i dækningen foran målet
               const k = 1.2 + rand() * 1.6, wx = e.x - Math.sin(aim) * k + (rand() - 0.5) * 1.2, wz = e.z - Math.cos(aim) * k + (rand() - 0.5) * 1.2;
               tracer(mx, my, mz, wx, 0.9, wz);
               puff(wx, 1.0, wz, cv === 1 ? '#6f8f4a' : '#cfcbc2', 2.0, 0.4, false);
+              if (e.in) wallMark(e.in.wx + e.in.nz * (rand() - 0.5) * 3, e.in.wz - e.in.nx * (rand() - 0.5) * 3, -e.in.nx, -e.in.nz);
             } else {
               const sp = 1.5 + dist * 0.03, ox = (rand() - 0.5) * sp * 2, oz = (rand() - 0.5) * sp * 2;
               const over = 4 + rand() * 14;
@@ -1057,6 +1294,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
                 const wx = u.x + (tx - u.x) * t, wz = u.z + (tz - u.z) * t, wy = Math.max(0.4, my * (1 - t) + 0.1 * t);
                 tracer(mx, my, mz, wx, wy, wz);
                 puff(wx, wy, wz, '#c9c2b4', 2.0, 0.4, false);
+                wallMark(wx, wz, Math.sin(aim), Math.cos(aim));
               } else {
                 tracer(mx, my, mz, tx, 0.1, tz);
                 if (!nav.isBlocked(tx, tz)) puff(tx, 0.4, tz, '#a89b84', 2.6, 0.55, false);
@@ -1066,6 +1304,11 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
           }
         } else u.burst = 0;
       } else u.target = null;
+      // fjenden lægger røg mellem sig og ilden, når den bliver trykket ned i det åbne
+      if (u.team === 'enemy' && u.smokes > 0 && u.supp > 0.45 && !u.in && !u.broken && dt > 0 && now - u.grenT > 5 && now - u.threatT < 3 && now >= u.threatT && rand() < dt * 0.1) {
+        const px = u.x + Math.sin(u.threatDir) * 13, pz = u.z + Math.cos(u.threatDir) * 13;
+        if (!smokes.some((s) => Math.hypot(s.x - px, s.z - pz) < 26) && !flying.some((f) => f.live && f.kind === 'smoke' && Math.hypot(f.bx - px, f.bz - pz) < 26)) toss(u, px, pz, 'smoke');
+      }
       // morter: fjenden skyder selv mod soldater, den kan se; dine skyder de ildopgaver, du giver
       if (u.role === 'mortar') {
         u.mcool -= dt;
@@ -1107,6 +1350,8 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
       if (u.suppRing.visible) { u.suppRing.material.opacity = u.broken ? 0.95 : 0.25 + 0.7 * u.supp; u.suppRing.material.color.set(u.broken ? '#ff4d8d' : pinned ? '#ff7a2a' : '#ffd23d'); }
       u.cone.rotation.y = u.face;
       a.kick *= Math.exp(-dt * 22);
+      a.flinch *= Math.exp(-dt * 6);
+      if (a.throw > 0) a.throw = Math.max(0, a.throw - dt * 1.7);
       if (u.rig && Math.abs(u.x - camX) < poseRange && Math.abs(u.z - camZ) < poseRange) poseRig(u.rig, a);
     }
     // hold lidt afstand til hinanden. Den der står stille, viger for den der går,
@@ -1213,13 +1458,27 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     scene.add(u.pool);
   }
 
-  function kill(u, quiet = false) {
+  // from = skytten eller { x, z, blast } for en eksplosion: afgør hvilken vej soldaten falder
+  function kill(u, quiet = false, from = null) {
     u.alive = false;
     u.mission = null;
     if (u.tube) u.tube.visible = false;
     vacate(u, true);
     u.deadProne = u.anim.prone > 0.5 ? 1 : 0;
     u.deadRoll = rand() < 0.5 ? -1 : 1;
+    u.deadKind = 0; u.deadFace = u.face; u.throwX = u.throwZ = u.throwH = 0; u.spin = 0;
+    if (from && !u.deadProne) {
+      // skudt forfra: bagover. Bagfra: forover. Fra siden (eller knælende): synker sammen væk fra skuddet.
+      const off = angDiff(u.face, Math.atan2(from.x - u.x, from.z - u.z)), ab = Math.abs(off);
+      u.deadKind = ab < 1.0 ? 0 : ab > 2.2 ? 1 : 2;
+      if (u.deadKind === 2) u.deadRoll = off > 0 ? 1 : -1;
+      else if (u.anim.kneel > 0.5 || rand() < 0.22) u.deadKind = 2;
+      if (from.blast) {
+        const d = Math.hypot(u.x - from.x, u.z - from.z) || 1, push = from.blast * (2 + rand() * 3) * clamp(1.15 - d / 10, 0.25, 1);
+        const tx = ((u.x - from.x) / d) * push, tz = ((u.z - from.z) / d) * push;
+        if (!u.inB && !nav.isBlocked(u.x + tx, u.z + tz) && nav.rayHit(u.x, u.z, u.x + tx, u.z + tz, 0, 0) >= 1) { u.throwX = tx; u.throwZ = tz; u.throwH = 0.6 + push * 0.4; u.spin = (rand() - 0.5) * 5; u.deadKind = rand() < 0.5 ? 0 : 1; }
+      }
+    }
     if (u.rig) u.rig.root.traverse((o) => { if (o.isMesh) o.material = deadMaterial(o.material); });
     u.path = null;
     u.target = null;
@@ -1245,7 +1504,8 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
       v: 1, now, state: { ...state },
       units: units.map((u) => {
         const o = { x: r1(u.x), z: r1(u.z), f: Math.round(u.face * 100) / 100, hp: u.hp, a: u.alive ? 1 : 0 };
-        if (!u.alive) { o.dp = u.deadProne; o.dr = u.deadRoll; return o; }
+        if (!u.alive) { o.dp = u.deadProne; o.dr = u.deadRoll; if (u.deadKind) o.dk = u.deadKind; return o; }
+        o.gr = [u.frags, u.smokes];
         if (u.group) o.g = u.group;
         if (u.stance) o.st = u.stance;
         if (u.hold) o.h = 1;
@@ -1263,6 +1523,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
       burning: burning.map((b) => [bi.get(b), Math.round(b.fire.t * 10) / 10]),
       burnt: burnt.map((b) => bi.get(b)),
       craters: addCrater.save(),
+      scars: world.saveScars(), marks: marks.save(), smokes: smokes.map((s) => [r1(s.x), r1(s.z), r1(s.t)]),
       squads: enemySquads.map((q) => (q.marching && q.goal ? q.goal.map(r1) : 0)),
     };
   }
@@ -1286,16 +1547,24 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
       else charBuilding(b, Math.min(1, t / (MORTAR.burn * COLLAPSE)));
     }
     addCrater.load(d.craters || []);
+    world.loadScars(d.scars || []);
+    for (const s of d.smokes || []) popSmoke(s[0], s[1], s[2]);
+    marks.load(d.marks || {}, (x, y, z, ang) => {
+      const b = buildingAt(x - Math.sin(ang) * 0.5, z - Math.cos(ang) * 0.5, 0);
+      if (b && d.marks.g) { const w = wallAt(b, x, z), pane = w && windowAt(b, w, y); if (pane) (b.broken || (b.broken = new Set())).add(pane.key); }
+      return b;
+    });
     d.units.forEach((o, i) => {
       const u = units[i];
       u.x = o.x; u.z = o.z; u.face = u.faceTo = u.baseFace = o.f; u.body.rotation.y = o.f; u.hp = o.hp;
       if (!o.a) {
         u.anim.prone = o.dp; kill(u, true);
-        u.deadProne = o.dp; u.deadRoll = o.dr; u.fall = 0.97;
+        u.deadProne = o.dp; u.deadRoll = o.dr; u.deadKind = o.dk || 0; u.fall = 0.97;
         return;
       }
       u.group = o.g || 0; u.stance = o.st || 0; u.hold = !!o.h; u.broken = !!o.br; u.shock = o.sh || 0; u.supp = o.su || 0;
       if (o.am !== undefined) u.ammo = o.am;
+      if (o.gr) { u.frags = o.gr[0]; u.smokes = o.gr[1]; }
       if (u.group) setGroup([u], u.group);
       if (u.stance === 2) u.anim.prone = 1; else if (u.stance === 1) u.anim.kneel = 1;
       if (o.m) u.mission = { x: o.m[0], z: o.m[1], left: o.m[2] };
@@ -1321,5 +1590,6 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     return true;
   }
 
-  return { units, update, order, garrison, pickBuilding, aim, fireMission, ignite, explode, face, setSelected, setStance, setHold, setGroup, setModel, state, start, save, load };
+  Object.assign(api, { units, update, order, garrison, pickBuilding, aim, fireMission, throwOrder, heat, ignite, explode, face, setSelected, setStance, setHold, setGroup, setModel, state, start, save, load });
+  return api;
 }

@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { rng, clamp, lerp, smoothstep, initMap } from './util.js';
 import { createWorld } from './world.js';
 import { buildNav } from './nav.js';
-import { createUnits, STANCES, ROLES, MORTAR } from './units.js';
+import { createUnits, STANCES, ROLES, MORTAR, GRENADE, SMOKESCREEN } from './units.js';
+import { createPost } from './post.js';
 import { loadSoldier } from './soldier.js';
 import { wind } from './scenery.js';
 
@@ -137,6 +138,22 @@ const resumed = same && army.load(saved.battle);
   $('helpToggle').addEventListener('click', () => { const c = help.classList.toggle('closed'); try { localStorage.setItem('wg-help', c ? '0' : '1'); } catch {} });
 }
 const players = army.units.filter((u) => u.team === 'player');
+
+// ---------- Efterbehandling ----------
+// Kan slås fra med knappen "Effekter" (eller ?fx=0), hvis maskinen ikke kan følge med
+const post = createPost(renderer, scene, camera);
+renderer.info.autoReset = false;
+let fxOn = true;
+try { fxOn = localStorage.getItem('wg-fx') !== '0'; } catch {}
+if (params.has('fx')) fxOn = params.get('fx') !== '0';
+if (params.has('nohud')) document.body.classList.add('nohud');      // afprøvning: billeder uden paneler
+// eksplosioner tæt på ryster kameraet
+let shake = 0;
+army.onBlast = (x, z, power) => {
+  const k = power * clamp(1 - Math.hypot(x - cam.x, z - cam.z) / (cam.dist * 1.5 + 80), 0, 1);
+  shake = Math.min(1.3, shake + k * 0.9);
+  post.flash(k * 0.3);
+};
 const stats = { buildings: world.buildings.length, ...nav.stats() };
 
 // ---------- Kamera ----------
@@ -201,29 +218,47 @@ function screenOf(u) {
 // ---------- Styring ----------
 const boxEl = document.getElementById('selbox'), infoEl = document.getElementById('sel');
 const selected = () => players.filter((u) => u.selected);
-const stanceBtns = [...document.querySelectorAll('#stance button:not(#hold):not(#mortar)')];
+const stanceBtns = [...document.querySelectorAll('#stance button')].slice(0, 3);
 function setStance(i) { army.setStance(selected(), i); refreshInfo(); }
 stanceBtns.forEach((b, i) => b.addEventListener('click', () => setStance(i)));
 const holdBtn = document.getElementById('hold');
 function toggleHold() { const sel = selected(); army.setHold(sel, !(sel.length && sel.every((u) => u.hold))); refreshInfo(); }
 holdBtn.addEventListener('click', toggleHold);
-// Morter: knappen (eller G) slår sigtet til; næste venstreklik på kortet er målet
-const mortarBtn = document.getElementById('mortar');
-let mortarMode = false;
-function setMortarMode(on) {
-  mortarMode = on && selected().some((u) => u.role === 'mortar' && u.alive);
-  mortarBtn.classList.toggle('on', mortarMode);
+// Sigte: morter (G), håndgranat (T) eller røg (R). Knappen slår sigtet til; næste venstreklik på kortet er målet
+const aimBtns = { mortar: document.getElementById('mortar'), frag: document.getElementById('frag'), smoke: document.getElementById('smoke') };
+const mortarBtn = aimBtns.mortar;
+const canAim = { mortar: (u) => u.alive && u.role === 'mortar', frag: (u) => u.alive && u.frags > 0, smoke: (u) => u.alive && u.smokes > 0 };
+const aimHelp = {
+  mortar: `Vælg mål: klik på kortet (${MORTAR.min}–${MORTAR.max} m). Granaterne lander tilfældigt i cirklen. Esc fortryder.`,
+  frag: `Håndgranat: klik på et mål højst ${GRENADE.range} m fra de valgte soldater. Den kan kastes ind ad vinduet på et hus tæt på. Esc fortryder.`,
+  smoke: `Røg: klik hvor røgen skal ligge (højst ${SMOKESCREEN.range} m væk). Ingen kan se eller skyde gennem skyen. Esc fortryder.`,
+};
+let aimMode = null;
+function setAim(mode) {
+  aimMode = mode && selected().some(canAim[mode]) ? mode : null;
+  for (const k in aimBtns) aimBtns[k].classList.toggle('on', aimMode === k);
   canvas.style.cursor = '';
-  if (mortarMode) { const p = groundAt(mouse.x, mouse.y); army.aim(selected(), p?.x, p?.z); infoEl.textContent = `Vælg mål: klik på kortet (${MORTAR.min}–${MORTAR.max} m). Granaterne lander tilfældigt i cirklen. Esc fortryder.`; }
+  if (aimMode) { const p = groundAt(mouse.x, mouse.y); army.aim(selected(), p?.x, p?.z, aimMode); infoEl.textContent = aimHelp[aimMode]; }
   else { army.aim([]); refreshInfo(); }
 }
-mortarBtn.addEventListener('click', () => setMortarMode(!mortarMode));
+for (const k in aimBtns) aimBtns[k].addEventListener('click', () => setAim(aimMode === k ? null : k));
+function fireAim(p, keep) {
+  if (aimMode === 'mortar') return fireMortars(p, keep);
+  const smoke = aimMode === 'smoke', what = smoke ? 'røggranat' : 'håndgranat';
+  // peger musen på et hus, kastes håndgranaten ind i det (ellers ville klikket ramme jorden bag huset)
+  const house = smoke ? null : army.pickBuilding(ray.ray.origin, ray.ray.direction);
+  const r = army.throwOrder(selected(), house ? house.x : p.x, house ? house.z : p.z, aimMode);
+  if (!keep || !r.thrown) setAim(null);
+  infoEl.textContent = r.thrown ? `${r.thrown} ${what}${r.thrown > 1 ? 'er' : ''} kastet`
+    : r.have ? `Ingen af de valgte kan kaste dertil (højst ${smoke ? SMOKESCREEN.range : GRENADE.range} m${smoke ? '' : `, mindst ${GRENADE.min} m`})` : `De valgte har ingen ${what}er tilbage`;
+  setTimeout(() => { if (!aimMode) refreshInfo(); }, 3000);
+}
 function fireMortars(p, keep) {
   const r = army.fireMission(selected(), p.x, p.z);
-  if (!keep || !r.firing) setMortarMode(false);
+  if (!keep || !r.firing) setAim(null);
   const why = r.far ? 'målet er for langt væk' : r.near ? 'målet er for tæt på' : r.housed ? 'morterer kan ikke skyde inde fra et hus' : r.empty ? 'ikke flere granater' : '';
   infoEl.textContent = r.firing ? `${r.firing} ${r.firing === 1 ? 'morter' : 'morterer'} skyder${why ? ` – resten kan ikke: ${why}` : ''}` : `Ingen morterer kan skyde: ${why}`;
-  setTimeout(() => { if (!mortarMode) refreshInfo(); }, 3000);
+  setTimeout(() => { if (!aimMode) refreshInfo(); }, 3000);
 }
 function refreshInfo() {
   const n = selected().length, alive = players.filter((u) => u.alive).length;
@@ -236,8 +271,13 @@ function refreshInfo() {
   const housed = sel.filter((u) => u.in).length;
   const tubes = sel.filter((u) => u.role === 'mortar'), shells = tubes.reduce((a, u) => a + u.ammo, 0);
   mortarBtn.classList.toggle('none', !tubes.length);
-  if (!tubes.length && mortarMode) setMortarMode(false);
-  infoEl.textContent = n ? `${roles}${same}${allHold ? ' · holder ilden' : ''}${pinned ? ` · ${pinned} nedkæmpet` : ''}${fled ? ` · ${fled} på flugt` : ''}${housed ? ` · ${housed} i hus` : ''}${tubes.length ? ` · ${shells} granater` : ''} – højreklik for at flytte` : `${alive} soldater – klik på en soldat, eller hold Shift og træk en ramme`;
+  for (const [k, key] of [['frag', 'frags'], ['smoke', 'smokes']]) {
+    const c = sel.reduce((a, u) => a + (u.alive ? u[key] : 0), 0);
+    aimBtns[k].classList.toggle('none', !c);
+    aimBtns[k].querySelector('.cnt').textContent = c || '';
+  }
+  if (aimMode && !sel.some(canAim[aimMode])) return setAim(null);
+  if (!aimMode) infoEl.textContent = n ? `${roles}${same}${allHold ? ' · holder ilden' : ''}${pinned ? ` · ${pinned} nedkæmpet` : ''}${fled ? ` · ${fled} på flugt` : ''}${housed ? ` · ${housed} i hus` : ''}${tubes.length ? ` · ${shells} granater` : ''} – højreklik for at flytte` : `${alive} soldater – klik på en soldat, eller hold Shift og træk en ramme`;
   holdBtn.classList.toggle('on', allHold);
   stanceBtns.forEach((b, i) => b.classList.toggle('on', n > 0 && sel.every((u) => u.stance === i)));
   refreshGroups();
@@ -359,7 +399,7 @@ canvas.addEventListener('pointerdown', (e) => {
 });
 canvas.addEventListener('pointermove', (e) => {
   mouse.x = e.clientX; mouse.y = e.clientY;
-  if (mortarMode) { const p = groundAt(e.clientX, e.clientY); army.aim(selected(), p?.x, p?.z); }
+  if (aimMode) { const p = groundAt(e.clientX, e.clientY); army.aim(selected(), p?.x, p?.z, aimMode); }
   if (left) {
     if (Math.hypot(e.clientX - left.x, e.clientY - left.y) > 5) left.drag = true;
     if (left.drag && left.box) {
@@ -387,7 +427,7 @@ canvas.addEventListener('pointermove', (e) => {
 canvas.addEventListener('pointerup', (e) => {
   if (e.button === 0 && left) {
     canvas.style.cursor = '';
-    if (mortarMode && !left.drag) { const p = groundAt(e.clientX, e.clientY); if (p) fireMortars(p, e.shiftKey); }
+    if (aimMode && !left.drag) { const p = groundAt(e.clientX, e.clientY); if (p) fireAim(p, e.shiftKey); }
     else if (left.drag && !left.box) { /* kortet er flyttet; valget af soldater er uændret */ }
     else if (left.drag) {
       const x0 = Math.min(left.x, e.clientX), x1 = Math.max(left.x, e.clientX), y0 = Math.min(left.y, e.clientY), y1 = Math.max(left.y, e.clientY);
@@ -405,7 +445,7 @@ canvas.addEventListener('pointerup', (e) => {
     boxEl.style.display = 'none';
     left = null;
   } else if (e.button === 2 && right) {
-    if (!right.drag && mortarMode) setMortarMode(false);      // højreklik fortryder sigtet
+    if (!right.drag && aimMode) setAim(null);      // højreklik fortryder sigtet
     else if (!right.drag) {
       const p = groundAt(e.clientX, e.clientY);
       const sel = selected();
@@ -434,8 +474,9 @@ const keys = new Set();
 window.addEventListener('keydown', (e) => {
   keys.add(e.code);
   if (e.code === 'AltLeft') e.preventDefault();     // ellers tager browserens menu fokus
-  if (e.code === 'Escape') { if (mortarMode) setMortarMode(false); else selectOnly([], false); }
-  if (e.code === 'KeyG') setMortarMode(!mortarMode);
+  if (e.code === 'Escape') { if (aimMode) setAim(null); else selectOnly([], false); }
+  const am = { KeyG: 'mortar', KeyT: 'frag', KeyR: 'smoke' }[e.code];
+  if (am && !e.ctrlKey && !e.altKey) setAim(aimMode === am ? null : am);
   const st = { KeyZ: 0, KeyX: 1, KeyC: 2 }[e.code];
   if (st !== undefined && !e.ctrlKey) setStance(st);
   if (e.code === 'KeyH') toggleHold();
@@ -461,9 +502,13 @@ window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => keys.clear());
 window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
+  post.setSize();
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
 });
+const fxBtn = document.getElementById('fx');
+const showFx = () => { setTog(fxBtn, fxOn ? 'til' : 'fra', fxOn); document.getElementById('vignette').style.display = fxOn ? 'none' : ''; };
+fxBtn.addEventListener('click', () => { fxOn = !fxOn; try { localStorage.setItem('wg-fx', fxOn ? '1' : '0'); } catch {} showFx(); });
 const fogBtn = document.getElementById('fog');
 fogBtn.addEventListener('click', () => {
   army.state.fog = !army.state.fog;
@@ -476,6 +521,7 @@ combatBtn.addEventListener('click', () => {
 });
 setTog(fogBtn, army.state.fog ? 'til' : 'fra', army.state.fog);
 setTog(combatBtn, army.state.combat ? 'til' : 'fra', army.state.combat);
+showFx();
 
 // ---------- Version ----------
 // Versionen vises i titelpanelet. Hvert 2. minut kigges der efter en nyere version online.
@@ -581,6 +627,12 @@ function frame(now) {
   cam.yaw += (cam.wantYaw - cam.yaw) * k;
 
   placeCamera();
+  if (shake > 0.003) {
+    const a = shake * shake * cam.dist * 0.011;
+    camera.position.x += Math.sin(now * 0.071) * a; camera.position.y += Math.sin(now * 0.093 + 1.3) * a * 0.6; camera.position.z += Math.cos(now * 0.083) * a;
+    camera.updateMatrixWorld();
+    shake *= Math.exp(-dt * 5);
+  }
   placeSun();
   updateWorld(6);
   if (paused || owed <= 1e-4) army.update(0, cam.dist, cam.x, cam.z);
@@ -590,7 +642,8 @@ function frame(now) {
   infoTimer -= dt;
   if (infoTimer <= 0) { infoTimer = 0.5; refreshInfo(); }
   wind.value = now / 1000;
-  renderer.render(scene, camera);
+  renderer.info.reset();      // tælles pr. billede, også når billedet tegnes i flere trin
+  if (fxOn) post.render(dt, now / 1000, cam.dist, army.heat()); else renderer.render(scene, camera);
   requestAnimationFrame(frame);
 }
 placeCamera();
@@ -612,6 +665,17 @@ if (params.has('auto')) {
 }
 // afprøvning: ?blasts=6 slår granater ned omkring kameraets midte (cam.x, cam.z)
 if (params.has('blasts')) setTimeout(() => { for (let i = 0; i < +params.get('blasts'); i++) army.explode(cam.x + (Math.random() - 0.5) * 50, cam.z + (Math.random() - 0.5) * 50); }, 300);
+// afprøvning: ?kast=frag eller ?kast=smoke lader soldaterne kaste 20 m frem (dx, dz flytter målet)
+if (params.has('kast')) setTimeout(() => {
+  const r = army.throwOrder(players, army.start[0] + parseFloat(params.get('dx') ?? '0'), army.start[1] + parseFloat(params.get('dz') ?? '30'), params.get('kast'));
+  document.title = 'kast ' + JSON.stringify(r);
+}, 300);
+// afprøvning: ?moede=60 stiller fjenden op så mange meter syd for din styrke, så kampen begynder med det samme
+if (params.has('moede')) setTimeout(() => {
+  const d = +params.get('moede') || 60, foes = army.units.filter((u) => u.team === 'enemy');
+  const mx = +params.get('mx') || 0;
+  foes.forEach((u, i) => { [u.x, u.z] = nav.nearestFree(army.start[0] + mx + ((i % 12) - 6) * 5 + (i * 7 % 5), army.start[1] + d + Math.floor(i / 12) * 6); u.face = u.faceTo = u.baseFace = Math.atan2(-mx, -d); });
+}, 200);
 // afprøvning: ?swap=1 lader to halvdele af styrken bytte plads tværs gennem hinanden
 if (params.has('swap')) setTimeout(() => {
   const ps = players.filter((u) => u.role !== 'mortar'), h = ps.length >> 1, A = ps.slice(0, h), B = ps.slice(h);

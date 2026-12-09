@@ -228,6 +228,52 @@ export function windowSlots(b) {
   return out;
 }
 
+// ---------- Vægge og vinduer til slagets spor ----------
+// Nærmeste væg til et punkt: punktet på væggen, væggens normal (udad), hvor langt henne ad væggen det er, og fagenes mål
+export function wallAt(b, x, z) {
+  const pts = b.wp || (b.wp = wallPoints(b.p, b.o, b.box)), m = pts.length;
+  let best = null, bd = Infinity;
+  for (let i = 0; i < m; i++) {
+    const A = pts[i], B = pts[(i + 1) % m], dx = B.x - A.x, dz = B.z - A.z, l2 = dx * dx + dz * dz;
+    if (l2 < 0.01) continue;
+    const t = Math.max(0, Math.min(1, ((x - A.x) * dx + (z - A.z) * dz) / l2)), d = Math.hypot(A.x + dx * t - x, A.z + dz * t - z);
+    if (d < bd) { bd = d; best = { i, A, dx, dz, t }; }
+  }
+  if (!best) return null;
+  const { A, dx, dz, t, i } = best, len = Math.hypot(dx, dz);
+  return { i, ax: A.x, az: A.z, x: A.x + dx * t, z: A.z + dz * t, ux: dx / len, uz: dz / len, nx: dz / len, nz: -dx / len, len, d: t * len,
+    nw: b.o.windows && len >= 2.3 ? Math.max(1, Math.round(len / 3.3)) : 0, fh: b.o.wallH / b.o.floors };
+}
+// Ruden i fag k på etage f af væggen w (målene følger vinduet i vægteksturen)
+function pane(b, w, k, f) {
+  const cell = w.len / w.nw, d = (k + 0.5) * cell;
+  return { key: w.i + ':' + k + ':' + f, x: w.ax + w.ux * d, z: w.az + w.uz * d, y: (f + 0.555) * w.fh, nx: w.nx, nz: w.nz, w: 0.344 * cell, h: 0.39 * w.fh };
+}
+// Sidder der en rude i væggen w i højden y dér, hvor punktet ramte?
+export function windowAt(b, w, y) {
+  if (!w.nw) return null;
+  const cell = w.len / w.nw, k = Math.floor(w.d / cell), f = Math.floor(y / w.fh);
+  if (k < 0 || k >= w.nw || f < 0 || f >= b.o.floors) return null;
+  if (Math.abs(w.d / cell - k - 0.5) > 0.172 || Math.abs(y / w.fh - f - 0.555) > 0.195) return null;
+  return pane(b, w, k, f);
+}
+// Alle ruder i huset inden for r meter af et punkt
+export function windowsNear(b, x, z, r) {
+  if (!b.o.windows) return [];
+  const pts = b.wp || (b.wp = wallPoints(b.p, b.o, b.box)), m = pts.length, out = [];
+  for (let i = 0; i < m; i++) {
+    const A = pts[i], B = pts[(i + 1) % m], dx = B.x - A.x, dz = B.z - A.z, len = Math.hypot(dx, dz);
+    if (len < 2.3) continue;
+    const w = { i, ax: A.x, az: A.z, ux: dx / len, uz: dz / len, nx: dz / len, nz: -dx / len, len, nw: Math.max(1, Math.round(len / 3.3)), fh: b.o.wallH / b.o.floors };
+    for (let k = 0; k < w.nw; k++) {
+      const d = (k + 0.5) * (len / w.nw), px = A.x + w.ux * d, pz = A.z + w.uz * d, flat = Math.hypot(px - x, pz - z);
+      if (flat > r) continue;
+      for (let f = 0; f < b.o.floors; f++) if (Math.hypot(flat, (f + 0.555) * w.fh) <= r * 1.15) out.push(pane(b, w, k, f));
+    }
+  }
+  return out;
+}
+
 function buildOne(acc, ring, o, box) {
   const { win, plain, roof } = acc;
   const vc = (x, z) => (x - box.cx) * box.vx + (z - box.cz) * box.vz;

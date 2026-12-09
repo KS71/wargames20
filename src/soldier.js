@@ -105,7 +105,7 @@ function reach(upper, fore, target, pole, l1, l2) {
   fore.quaternion.setFromUnitVectors(DOWN, t.applyQuaternion(qi));
 }
 
-// s = { phase, move, aim, kneel, prone (alle 0..1), kick }
+// s = { phase, move, aim, kneel, prone (alle 0..1), kick, flinch (ramt), throw (1 -> 0 mens der kastes) }
 export function poseRig(rig, s) {
   const n = rig.n;
   const pr = s.prone, crawl = s.move * pr;
@@ -144,4 +144,60 @@ export function poseRig(rig, s) {
   reach(n.upperarm_R, n.forearm_R, target, poleR, rig.l1, rig.l2);
   target.copy(rig.guard).applyQuaternion(n.rifle.quaternion).add(pos);
   reach(n.upperarm_L, n.forearm_L, target, poleL, rig.l1, rig.l2);
+
+  // ramt, men ikke fældet: et ryk gennem overkroppen
+  if (s.flinch > 0.01) { n.torso.rotation.x -= 0.42 * s.flinch; n.torso.rotation.z += 0.2 * s.flinch; n.head.rotation.x -= 0.3 * s.flinch; }
+  // håndgranat: højre arm slipper riflen, føres tilbage og svinger frem
+  if (s.throw > 0.01) {
+    const t = 1 - s.throw, w = Math.min(1, t * 7) * Math.min(1, (1 - t) * 5), k = Math.min(1, Math.max(0, (t - 0.4) / 0.22));
+    if (k < 0.5) d.copy(THROW[0]).lerp(THROW[1], k * 2); else d.copy(THROW[1]).lerp(THROW[2], k * 2 - 1);
+    n.upperarm_R.quaternion.slerp(qa.setFromUnitVectors(DOWN, d.normalize()), w);
+    n.forearm_R.quaternion.slerp(qa.setFromUnitVectors(DOWN, d.set(0, -0.75 - 0.25 * k, 0.65 * (1 - k)).normalize()), w);
+    n.torso.rotation.y += 0.45 * w * (k * 2 - 1);
+  }
+}
+
+// ---------- Faldet ----------
+// Når en soldat fældes, slipper armene riflen, knæene giver efter, og kroppen ender i en slap stilling:
+// på ryggen med et knæ bøjet, forover på maven, eller sunket sammen på siden. Selve vipningen af kroppen styres i units.js.
+// al/ar = overarmenes retning (x = venstre, y = op mod hovedet, z = frem); fl/fr = underarmenes bøjning; gun = riflens sted og retning
+const THROW = [new THREE.Vector3(-0.35, 0.55, -0.75).normalize(), new THREE.Vector3(-0.2, 0.8, 0.6).normalize(), new THREE.Vector3(-0.1, -0.35, 0.93).normalize()];
+const RAG = [
+  { tl: [-0.2, 0.22], tr: [-0.85, -0.12], sl: 0.25, sr: 1.35, torso: [-0.12, 0, 0.05], head: [-0.25, 0.5, 0.3],
+    al: [0.95, 0.3, -0.15], ar: [-0.8, -0.45, -0.2], fl: [0.2, -0.9, 0.4], fr: [-0.3, -0.85, 0.4], gun: [[-0.66, 1.0, -0.22], [0.35, 1, 0.05]] },
+  { tl: [0.12, 0.2], tr: [0.05, -0.3], sl: 0.5, sr: 0.12, torso: [0.1, 0.15, 0], head: [0.1, 1.1, 0],
+    al: [0.6, 0.75, 0.2], ar: [-0.85, -0.3, 0.25], fl: [-0.3, -0.9, 0.2], fr: [0.5, -0.8, 0.2], gun: [[-0.62, 1.15, 0.14], [-0.45, 1, 0]] },
+  { tl: [-1.0, 0.05], tr: [-0.55, -0.05], sl: 1.45, sr: 0.95, torso: [0.45, 0, 0], head: [0.35, 0, 0.2],
+    al: [0.15, -0.55, 0.8], ar: [-0.15, -0.4, 0.9], fl: [0, -0.7, 0.7], fr: [0, -0.8, 0.6], gun: [[0, 0.95, 0.52], [0.1, 1, 0.25]] },
+];
+const qa = new THREE.Quaternion(), va = new THREE.Vector3();
+// k = hvor langt faldet er kommet (0..1); kind = 0 bagover, 1 forover, 2 synker sammen på siden; side = ±1
+export function poseFall(rig, s, k, kind, side) {
+  poseRig(rig, s);
+  const n = rig.n, e = k * k * (3 - 2 * k), e2 = Math.min(1, k * 1.9), arms = e2 * e2 * (3 - 2 * e2);
+  if (s.prone > 0.5) {
+    // den liggende bliver liggende: hovedet falder ned, og hænderne slipper
+    n.head.rotation.x += (-0.12 - n.head.rotation.x) * e;
+    n.head.rotation.z = 0.5 * e * side;
+    n.rifle.position.x -= 0.12 * e;
+    n.rifle.quaternion.multiply(qa.setFromAxisAngle(FWD, 1.3 * e * side));
+    return;
+  }
+  const R = RAG[kind] || RAG[0], L = (cur, to) => cur + (to - cur) * e;
+  const buckle = kind === 2 ? 0 : Math.sin(Math.PI * Math.min(1, k * 1.3));      // knæene giver efter i faldets første del
+  n.thigh_L.rotation.set(L(n.thigh_L.rotation.x, R.tl[0]) - 0.45 * buckle, 0, L(n.thigh_L.rotation.z, R.tl[1]));
+  n.thigh_R.rotation.set(L(n.thigh_R.rotation.x, R.tr[0]) - 0.3 * buckle, 0, L(n.thigh_R.rotation.z, R.tr[1]));
+  n.shin_L.rotation.x = L(n.shin_L.rotation.x, R.sl) + 0.7 * buckle;
+  n.shin_R.rotation.x = L(n.shin_R.rotation.x, R.sr) + 0.5 * buckle;
+  n.hips.position.y = L(n.hips.position.y, kind === 2 ? 0.6 : rig.hipsY) - 0.1 * buckle;
+  n.hips.rotation.set(L(n.hips.rotation.x, 0), L(n.hips.rotation.y, 0), L(n.hips.rotation.z, 0));
+  n.torso.rotation.set(L(n.torso.rotation.x, R.torso[0]), L(n.torso.rotation.y, R.torso[1]), L(n.torso.rotation.z, R.torso[2]));
+  n.head.rotation.set(L(n.head.rotation.x, R.head[0]), L(n.head.rotation.y, R.head[1] * side), L(n.head.rotation.z, R.head[2]));
+  n.upperarm_L.quaternion.slerp(qa.setFromUnitVectors(DOWN, va.fromArray(R.al).normalize()), arms);
+  n.upperarm_R.quaternion.slerp(qa.setFromUnitVectors(DOWN, va.fromArray(R.ar).normalize()), arms);
+  n.forearm_L.quaternion.slerp(qa.setFromUnitVectors(DOWN, va.fromArray(R.fl).normalize()), arms);
+  n.forearm_R.quaternion.slerp(qa.setFromUnitVectors(DOWN, va.fromArray(R.fr).normalize()), arms);
+  // riflen falder ud af hænderne og lander ved siden af kroppen
+  n.rifle.position.lerp(va.fromArray(R.gun[0]).sub(rig.torsoPivot), arms);
+  n.rifle.quaternion.slerp(qa.setFromUnitVectors(FWD, va.fromArray(R.gun[1]).normalize()), arms);
 }

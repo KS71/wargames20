@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { rng, polyBounds } from './util.js';
 import { paintGround, paintMask } from './ground.js';
 import { styleBuildings, makeBuildingMaterials, buildTileBuildings } from './buildings.js';
-import { makeSceneryAssets, planTileScenery, coverFromPlan, meshTileScenery } from './scenery.js';
+import { makeSceneryAssets, planTileScenery, coverFromPlan, meshTileScenery, WRECK, wrecked } from './scenery.js';
 
 const BIN_MARGIN = 34;      // kortdata lidt uden for flisen skal med (vejbredder, skygger, masker)
 const MASK_PAD = 30;
@@ -222,7 +222,7 @@ export function createWorld(scene, data, M, renderer, rand) {
     if (!t.content) return;
     contentGroup.remove(t.content);
     t.content.traverse((o) => { if (o.isInstancedMesh) o.dispose(); else if (o.isMesh) o.geometry.dispose(); });
-    t.content = null;
+    t.content = null; t.plan = null;
     contentCount--;
   }
   function plan(t) {
@@ -263,13 +263,47 @@ export function createWorld(scene, data, M, renderer, rand) {
     const g = new THREE.Group();
     g.userData.bld = buildTileBuildings(t.own, mats);
     g.add(g.userData.bld);
-    const scenery = meshTileScenery(plan(t), assets);
+    t.plan = plan(t);
+    const scenery = meshTileScenery(t.plan, assets, scarsFor(t));
     scenery.visible = sceneryOn;
     g.add(scenery);
     g.userData.scenery = scenery;
-    t.content = g;
+    t.content = g; t.dirty = false;
     contentGroup.add(g);
     contentCount++;
+  }
+
+  // ---------- Slagets spor i landskabet ----------
+  // Hvert nedslag huskes som [x, z, radius]. Fliserne bygges med sporene: sorte træer, bilvrag, væltede lygtepæle og hegn.
+  const scars = [];
+  const scarsFor = (t) => scars.filter((s) => s[0] + s[2] > t.x0 && s[0] - s[2] < t.x1 && s[1] + s[2] > t.z0 && s[1] - s[2] < t.z1);
+  const tilesAt = (x, z, r) => {
+    const out = [];
+    for (let tz = Math.floor((z - r - M.z0) / T); tz <= Math.floor((z + r - M.z0) / T); tz++) for (let tx = Math.floor((x - r - M.x0) / T); tx <= Math.floor((x + r - M.x0) / T); tx++) {
+      const t = tx >= 0 && tz >= 0 && tx < M.nx && tz < M.nz ? tiles[tz * M.nx + tx] : null;
+      if (t) out.push(t);
+    }
+    return out;
+  };
+  // Giver de biler, nedslaget lige har gjort til vrag (kun i fliser, der er bygget), så de kan bryde i brand
+  function scar(x, z, r) {
+    const near = tilesAt(x, z, r), cars = [];
+    for (const t of near) if (t.plan) for (const c of t.plan.cars) if (Math.hypot(c.x - x, c.z - z) < r * (1 - WRECK) && !wrecked(scars, c)) cars.push(c);
+    scars.push([Math.round(x * 10) / 10, Math.round(z * 10) / 10, r]);
+    if (scars.length > 600) scars.shift();
+    for (const t of near) t.dirty = true;
+    return cars;
+  }
+  function rebuildScenery(t) {
+    t.dirty = false;
+    if (!t.content) return;
+    const old = t.content.userData.scenery;
+    t.content.remove(old);
+    old.traverse((o) => { if (o.isInstancedMesh) o.dispose(); });
+    const scenery = meshTileScenery(t.plan, assets, scarsFor(t));
+    scenery.visible = sceneryOn;
+    t.content.add(scenery);
+    t.content.userData.scenery = scenery;
   }
 
   // Et hus har skiftet udseende (fx brændt ned til en ruin): byg husene i dets flise igen
@@ -308,6 +342,12 @@ export function createWorld(scene, data, M, renderer, rand) {
         t.d = Math.hypot(t.cx - view.cx, t.cz - view.cz);
         t.used = frame;
         needed.push(t);
+        if (t.dirty) rebuildScenery(t);
+        if (t.content) {
+          // detaljerede træer og småting tæt på kameraet, enkle træer længere ude
+          const sc = t.content.userData.scenery, close = dist < 430 && t.d < Math.max(280, dist);
+          sc.userData.near.visible = close; sc.userData.far.visible = !close;
+        }
       }
       needed.sort((p, q) => p.d - q.d);
       if (needed.length > CONTENT_MAX - 10) needed.length = CONTENT_MAX - 10;
@@ -343,7 +383,8 @@ export function createWorld(scene, data, M, renderer, rand) {
   }
 
   return {
-    update, buildings, tiles: list, coverToward, rebuildBuilding,
+    update, buildings, tiles: list, coverToward, rebuildBuilding, scar, props: assets.P,
+    saveScars: () => scars.map((s) => s.slice()), loadScars: (arr) => { scars.length = 0; for (const s of arr) scars.push(s); for (const t of list) if (t.content) t.dirty = true; },
     stats: () => ({ tiles: list.length, ground: list.filter((t) => t.ground).length, content: contentCount, groundMPx: Math.round(groundPixels / 1e6) }),
   };
 }
