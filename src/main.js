@@ -477,6 +477,24 @@ combatBtn.addEventListener('click', () => {
 setTog(fogBtn, army.state.fog ? 'til' : 'fra', army.state.fog);
 setTog(combatBtn, army.state.combat ? 'til' : 'fra', army.state.combat);
 
+// ---------- Version ----------
+// Versionen vises i titelpanelet. Hvert 2. minut kigges der efter en nyere version online.
+const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : { v: 'dev', built: '' };
+{
+  const el = document.getElementById('version');
+  el.textContent = `version ${VERSION.v}`;
+  el.title = VERSION.built ? `bygget ${VERSION.built}` : 'udviklingsudgave';
+  const check = () => fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then((r) => r.json()).then((o) => {
+    if (typeof VERSION.v === 'number' && o.v > VERSION.v) {
+      el.textContent = `version ${o.v} er klar – klik for at opdatere`;
+      el.classList.add('old');
+      el.title = 'Slaget er gemt og fortsætter efter opdateringen';
+      el.onclick = () => { saveGame(); location.reload(); };
+    }
+  }).catch(() => {});
+  if (location.protocol.startsWith('http')) { check(); setInterval(check, 120000); }
+}
+
 // ---------- Gem slaget ----------
 // hvert 5. sekund og når siden lukkes eller skjules
 let stopSaving = testing;

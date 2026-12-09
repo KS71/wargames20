@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild src/main.js --bundle --minify --format=iife --outfile=game.js",
+    "build": "node tools/build.mjs",
     "watch": "esbuild src/main.js --bundle --format=iife --outfile=game.js --watch",
     "fetch-map": "node tools/fetch-osm.mjs",
     "soldier": "\"C:/Program Files/Blender Foundation/Blender 5.3/blender.exe\" -b --factory-startup -P tools/make_soldier.py && node tools/embed-model.mjs"
