@@ -512,9 +512,36 @@ function updateWorld(budgetMs) {
 }
 
 let last = performance.now(), infoTimer = 0;
+// Spillets ur følger den rigtige tid. Browseren holder op med at tegne i faner, man ikke ser på,
+// så den tid, der er gået, regnes ud og spilles igennem bagefter (i bidder, så billedet ikke fryser).
+const STEP = 0.05, MAX_OWED = 30 * 60;
+let owed = params.has('gap') ? +params.get('gap') : 0;      // gap=60: afprøv indhentning af et minut
+function clock(t) {
+  const real = Math.max(0, (t - last) / 1000);
+  last = t;
+  if (!paused) owed = Math.min(MAX_OWED, owed + real * tempo);
+  return real;
+}
+function simulate(budgetMs) {
+  const t0 = performance.now();
+  let n = 0;
+  while (owed > 1e-4 && n < budgetMs * 8 && (n === 0 || performance.now() - t0 < budgetMs)) {
+    const h = Math.min(STEP, owed);
+    army.update(h, cam.dist, cam.x, cam.z);
+    owed -= h; n++;
+  }
+  return n;
+}
+const catchEl = document.createElement('div');
+catchEl.className = 'panel';
+catchEl.style.cssText = 'top:56px;left:50%;transform:translateX(-50%);display:none;font-size:14px;white-space:nowrap';
+document.body.appendChild(catchEl);
+const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+// mens fanen er skjult, kører slaget videre i baggrunden (browseren vækker siden ca. én gang i sekundet)
+setInterval(() => { if (document.hidden) { clock(performance.now()); simulate(150); } }, 1000);
 function frame(now) {
-  const dt = Math.min(0.05, (now - last) / 1000);
-  last = now;
+  const real = clock(now);
+  const dt = Math.min(0.05, real);
 
   const pan = cam.dist * 0.9 * dt;
   let fx = 0, fz = 0;
@@ -538,8 +565,10 @@ function frame(now) {
   placeCamera();
   placeSun();
   updateWorld(6);
-  army.update(paused ? 0 : dt, cam.dist, cam.x, cam.z);
-  if (!paused) for (let i = 1; i < tempo; i++) army.update(dt, cam.dist, cam.x, cam.z);
+  if (paused || owed <= 1e-4) army.update(0, cam.dist, cam.x, cam.z);
+  else simulate(owed > 1 ? 30 : 12);
+  catchEl.style.display = owed > 2 ? '' : 'none';
+  if (owed > 2) catchEl.textContent = `Spoler frem til nu … ${mmss(owed)} spilletid tilbage`;
   infoTimer -= dt;
   if (infoTimer <= 0) { infoTimer = 0.5; refreshInfo(); }
   wind.value = now / 1000;
