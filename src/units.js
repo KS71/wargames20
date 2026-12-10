@@ -5,7 +5,8 @@ import { clamp, smoothstep, pointInPoly, polyBounds } from './util.js';
 import { windowSlots, charBuilding, wallAt, windowAt, windowsNear } from './buildings.js';
 import { createFire, FLAME, SMOKE, EMBER } from './fire.js';
 import { createCraters } from './crater.js';
-import { PALETTES, poseRig, poseFall } from './soldier.js';
+import { PALETTES, poseRig, poseFall, RAG_COUNT } from './soldier.js';
+import { createVehicles, APC } from './vehicles.js';
 import { createMarks } from './marks.js';
 
 const SCALE = 1.5;
@@ -15,6 +16,8 @@ export const ROLES = {
   rifle:  { name: 'riffel',     range: 130, sight: 300, acc: 0.15, dmg: 1, burst: [1, 3],  rate: 0.11,  gap: [0.6, 1.6], supp: 0.07, suppR: 4, moveFire: true,  setup: 0,   speed: 4.4, stealth: 1,   loud: 1 },
   mg:     { name: 'maskingevær', range: 190, sight: 300, acc: 0.06, dmg: 1, burst: [6, 12], rate: 0.085, gap: [0.7, 1.4], supp: 0.1,  suppR: 7, moveFire: false, setup: 1.4, speed: 3.5, stealth: 1,   loud: 1.3 },
   sniper: { name: 'finskytte',  range: 330, sight: 450, acc: 0.55, dmg: 3, burst: [1, 1],  rate: 1,     gap: [2.8, 4.2], supp: 0.35, suppR: 3, moveFire: false, setup: 1.8, speed: 4.1, stealth: 0.7, loud: 0.75 },
+  // pansret mandskabsvogn: tallene gælder det tunge maskingevær på taget (se vehicles.js)
+  apc:    { name: 'PMV',        range: 240, sight: 320, acc: 0.11, dmg: 2, burst: [4, 8],  rate: 0.11,  gap: [0.9, 1.8], supp: 0.16, suppR: 8, moveFire: true,  setup: 0,   speed: 13,  stealth: 1.4, loud: 1.5 },
   mortar: { name: 'morter',     range: 0,   sight: 280, acc: 0,    dmg: 0, burst: [1, 1],  rate: 1,     gap: [9, 9],     supp: 0,    suppR: 0, moveFire: false, setup: 2.5, speed: 3.4, stealth: 1,   loud: 1.4 },
 };
 // Morter: skyder i en høj bue over huse. Granaterne lander tilfældigt inden for en cirkel, der vokser med afstanden.
@@ -23,7 +26,9 @@ export const MORTAR = { min: 70, max: 650, blast: 10, reload: 5, setup: 2.5, sal
 // Røggranater lægger en sky, ingen kan se igennem; de kastes kun på ordre (fjenden bruger dem selv under beskydning).
 export const GRENADE = { range: 32, min: 7, blast: 6.5, cool: 7 };
 export const SMOKESCREEN = { range: 32, r: 10, life: 55, grow: 4, fade: 8 };
-const LOADOUT = { rifle: [2, 1], mg: [0, 0], sniper: [0, 1], mortar: [1, 1] };      // [håndgranater, røggranater]
+// Panserværnsvåben: nogle riffelskytter bærer et rør med to raketter. De skyder selv på fjendtlige vogne, de kan se.
+export const AT = { range: 170, min: 12, setup: 1.2, reload: 7, rockets: 2, speed: 95 };
+const LOADOUT = { rifle: [2, 1], mg: [0, 0], sniper: [0, 1], mortar: [1, 1], apc: [0, 0] };      // [håndgranater, røggranater]
 const SHELL = { R: MORTAR.blast, crater: [2, 1.4], fire: MORTAR.fire, power: 1, scar: 9 };
 const FRAG = { R: GRENADE.blast, crater: [0.75, 0.3], fire: 0.05, power: 0.55, scar: 3.4 };
 const PINNED = 0.65;        // over dette niveau er soldaten nedkæmpet: han kaster sig ned og kan knap skyde igen
@@ -62,6 +67,7 @@ function markerTexture(color, selected, role = 'rifle', group = 0) {
   x.beginPath();
   if (role === 'mg') { for (const dx of [-8, 0, 8]) { x.moveTo(32 + dx, 24); x.lineTo(32 + dx, 40); } }
   else if (role === 'mortar') { x.moveTo(20, 42); x.quadraticCurveTo(32, 8, 44, 42); x.moveTo(44, 42); x.lineTo(44, 34); x.moveTo(44, 42); x.lineTo(37, 39); }
+  else if (role === 'apc') { x.lineWidth = 4; x.roundRect(17, 23, 30, 15, 4); x.moveTo(24, 43); x.lineTo(24.1, 43); x.moveTo(32, 43); x.lineTo(32.1, 43); x.moveTo(40, 43); x.lineTo(40.1, 43); }
   else if (role === 'sniper') { x.lineWidth = 4; x.arc(32, 32, 9, 0, 7); x.moveTo(32, 18); x.lineTo(32, 46); x.moveTo(18, 32); x.lineTo(46, 32); }
   else { x.moveTo(22, 37); x.lineTo(32, 26); x.lineTo(42, 37); }
   x.stroke();
@@ -108,13 +114,16 @@ function glowTexture() {
 }
 
 export function createUnits(scene, nav, data, rand, map, world, counts = { player: 100, enemy: 100 }) {
-  const units = [], api = { onBlast: null };      // onBlast(x, z, styrke): kaldes ved hver eksplosion (kamerarystelse)
+  const units = [], api = { onBlast: null, onSound: null };      // onBlast(x, z, styrke): kaldes ved hver eksplosion (kamerarystelse)
+  const snd = (kind, x, z, vol = 1) => { if (api.onSound) api.onSound(kind, x, z, vol); };
+  let veh = null;      // køretøjerne (oprettes sidst, når alt det, de låner, er på plads)
   const ringGeo = new THREE.RingGeometry(0.62, 0.8, 28).rotateX(-Math.PI / 2);
   // Våbenmærke på ringen, så tunge våben kan findes i mængden:
   // maskingevær = tre brede gulgrønne buer, finskytte = fire lilla streger som et sigtekorn. Riffel har ingen.
   const ROLE_MARK = {
     mg: { color: '#d4ff3a', geo: mergeGeometries([0, 1, 2].map((i) => new THREE.RingGeometry(0.5, 0.95, 10, 1, i * 2.094 + 0.35, 1.35))).rotateX(-Math.PI / 2) },
     mortar: { color: '#ff9d3c', geo: new THREE.RingGeometry(0.3, 0.52, 24).rotateX(-Math.PI / 2) },
+    at: { color: '#5fe3ff', geo: new THREE.RingGeometry(0.4, 0.98, 3, 1, Math.PI / 6).rotateX(-Math.PI / 2) },
     sniper: { color: '#e07bff', geo: mergeGeometries([0, 1, 2, 3].map((i) => new THREE.PlaneGeometry(0.34, 0.8).translate(0, 0.8, 0).rotateZ(i * Math.PI / 2))).rotateX(-Math.PI / 2) },
   };
   for (const k in ROLE_MARK) ROLE_MARK[k].mat = new THREE.MeshBasicMaterial({ color: ROLE_MARK[k].color, transparent: true, opacity: 0.95, depthWrite: false, toneMapped: false });
@@ -139,8 +148,9 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
   ]);
   const tubeMat = new THREE.MeshStandardMaterial({ color: '#2f3530', roughness: 0.7, metalness: 0.3 });
   let makeRig = null;
+  const propMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.2 });
 
-  function makeSoldier(team, x, z, face, role = 'rifle') {
+  function makeSoldier(team, x, z, face, role = 'rifle', at = 0) {
     const m = M[team];
     const g = new THREE.Group();
     const body = new THREE.Group();
@@ -152,8 +162,9 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     ring.position.y = 0.12;
     ring.renderOrder = 2;
     g.add(ring);
-    if (ROLE_MARK[role]) {
-      const mark = new THREE.Mesh(ROLE_MARK[role].geo, ROLE_MARK[role].mat);
+    const rm = ROLE_MARK[at ? 'at' : role];
+    if (rm) {
+      const mark = new THREE.Mesh(rm.geo, rm.mat);
       mark.position.y = 0.02;
       mark.renderOrder = 3;
       ring.add(mark);      // følger ringen: større når soldaten er valgt, væk når han falder
@@ -193,6 +204,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
       group: 0, queue: [], dest: null, ghost: null, ghostT: -99, heardT: -99, cone,
       mcool: 0, ammo: role === 'mortar' ? MORTAR.ammo : 0, mission: null, tube: null,
       frags: LOADOUT[role][0], smokes: LOADOUT[role][1], grenT: -99, grenIn: -99,
+      at, hasAT: at > 0, atCool: 0, vtarget: null, riding: null, board: null, launcher: null,
       role, w: ROLES[role], supp: 0, lastIncoming: -99, alertT: -99, firedT: -99, hold: false, burst: 0, still: 9, spotted: false, posture: 0, suppRing,
       team, g, body, rig: null, ring, marker, x, z, face, faceTo: face, path: null, pi: 0, speed: ROLES[role].speed,
       hp: HP, surpriseT: -99, alive: true, fall: 0, selected: false, cool: rand() * 1.5, scan: rand() * 0.3, target: null, moving: false,
@@ -211,6 +223,13 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     for (const u of units) {
       u.rig = makeRig(u.team, u.role);
       u.body.add(u.rig.root);
+      if (u.hasAT) {
+        u.launcher = new THREE.Mesh(world.props.at_launcher, propMat);
+        u.launcher.castShadow = true;
+        u.launcher.position.set(0.06, 0.2, -0.2); u.launcher.rotation.set(Math.PI / 2, 0, 0.55);
+        u.launcher.visible = u.at > 0;
+        u.rig.n.torso.add(u.launcher);
+      }
       if (!u.alive) u.rig.root.traverse((o) => { if (o.isMesh) o.material = deadMaterial(o.material); });
       poseRig(u.rig, u.anim);
     }
@@ -253,24 +272,24 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
   }
   if (!spots.length) spots.push(enemyBase);
   const enemySquads = [];
-  const squad = (team, c, roles, cols, face) => {
+  const squad = (team, c, roles, cols, face, hasAT = () => false) => {
     if (team === 'enemy') enemySquads.push({ members: [], marching: false, goal: null, quietT: -99, side: ((enemySquads.length % 9) - 4) * 35 });
     const rows = Math.ceil(roles.length / cols);
     roles.forEach((role, i) => {
       const col = i % cols, row = (i / cols) | 0;
       const [x, z] = nav.nearestFree(c[0] + (col - (cols - 1) / 2) * 2.6, c[1] + (row - (rows - 1) / 2) * 2.6);
-      const u = makeSoldier(team, x, z, face + (team === 'enemy' ? [-0.8, 0.8, 0, 0][i % 4] : 0), role);
+      const u = makeSoldier(team, x, z, face + (team === 'enemy' ? [-0.8, 0.8, 0, 0][i % 4] : 0), role, hasAT(i) ? AT.rockets : 0);
       if (team === 'enemy') enemySquads[enemySquads.length - 1].members.push(u);
     });
   };
   // dit kompagni: 100 mand, samme fordeling som før (2/3 riffel, 1/6 maskingevær, 1/6 finskytte)
   const playerRoles = Array.from({ length: counts.player }, (_, i) => (i % 12 === 3 ? 'mortar' : i % 6 === 4 ? 'mg' : i % 6 === 5 ? 'sniper' : 'rifle'));
-  squad('player', start, playerRoles, 10, Math.atan2(enemyBase[0] - start[0], enemyBase[1] - start[1]));
+  squad('player', start, playerRoles, 10, Math.atan2(enemyBase[0] - start[0], enemyBase[1] - start[1]), (i) => i % 12 === 0);      // hver 12. bærer panserværn
   // fordel fjenderne ligeligt på grupperne (er der ikke plads til alle grupper, bliver de enkelte grupper større)
   spots.forEach((s, i) => {
     const size = Math.floor(counts.enemy / spots.length) + (i < counts.enemy % spots.length ? 1 : 0);
     const base = i % 5 === 4 ? ['rifle', 'rifle', 'mortar', 'mg'] : i % 3 === 2 ? ['rifle', 'rifle', 'sniper', 'mg'] : ['rifle', 'rifle', 'rifle', 'mg'];
-    squad('enemy', s, Array.from({ length: size }, (_, k) => base[k % 4]), 2, Math.atan2(start[0] - s[0], start[1] - s[1]));
+    squad('enemy', s, Array.from({ length: size }, (_, k) => base[k % 4]), 2, Math.atan2(start[0] - s[0], start[1] - s[1]), (k) => k === 0 && i % 3 === 0);
   });
 
   // Effekter
@@ -422,7 +441,10 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     if (path) { e.path = path; e.pi = 0; }
   }
 
+  // Soldaten slipper, hvad han er bundet til: hus, vogn, ildopgave
+  function release(u) { if (u.riding) veh.leave(u, u.riding.riders.indexOf(u)); u.board = null; vacate(u); u.mission = null; }
   function setSelected(u, on) {
+    if (u.isVehicle) return veh.setSelected(u, on);
     if (u.selected === on) return;
     u.selected = on;
     u.ring.material.color.set(on ? '#ffffff' : M[u.team].accentHex);
@@ -438,13 +460,16 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
   }
   // Vend front mod et punkt
   function face(list, x, z) {
-    for (const u of list) if (u.alive && !u.broken) { u.faceTo = u.baseFace = Math.atan2(x - u.x, z - u.z); u.threatT = -99; }
+    for (const u of list) if (u.alive && !u.broken && !u.isVehicle) { u.faceTo = u.baseFace = Math.atan2(x - u.x, z - u.z); u.threatT = -99; }
   }
 
   function order(list, x, z, queue = false, silent = false) {
     list = list.filter((u) => u.alive && !u.broken);
-    if (!list.length) return 0;
-    for (const u of list) { vacate(u); u.mission = null; }      // en ny ordre sender soldaten ud af huset og afbryder en ildopgave
+    // vogne kører selv; soldater om bord bliver siddende, hvis deres vogn er med i ordren, og stiger ellers ud
+    const vs = list.filter((u) => u.isVehicle), drove = vs.length ? veh.order(vs, x, z, queue) : 0;
+    list = list.filter((u) => !u.isVehicle && !(u.riding && vs.includes(u.riding)));
+    if (!list.length) { if (drove && !silent) { ping.position.x = x; ping.position.z = z; pingT = 0; } return drove; }
+    for (const u of list) { release(u); }      // en ny ordre sender soldaten ud af huset (eller vognen) og afbryder en ildopgave
     // en ordre i kø regnes fra dér, hvor soldaten ender efter sine nuværende ordrer
     const busy = (u) => queue && u.dest && (u.path || u.queue.length);
     const at = (u) => (busy(u) ? u.dest : [u.x, u.z]);
@@ -471,7 +496,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
       });
     }
     if (!silent) { ping.position.x = x; ping.position.z = z; pingT = 0; }
-    return moved;
+    return moved + drove;
   }
 
   // ---------- Bygninger kan besættes ----------
@@ -633,7 +658,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
   }
   // Sender soldater ind i et hus. De får vinduerne nærmest det sted, der blev klikket på.
   function garrison(list, b, hx, hz) {
-    list = list.filter((u) => u.alive && !u.broken && u.team === 'player');
+    list = list.filter((u) => u.alive && !u.broken && u.team === 'player' && !u.isVehicle);
     if (b.fire || b.burnt) return { sent: 0, left: list.length, slots: 0, fire: !!b.fire, burnt: !!b.burnt };
     const need = list.filter((u) => u.inB !== b && !(u.enter && u.enter.b === b));
     const free = slotsOf(b).filter((s) => !s.taken).sort((a, c) => Math.hypot(a.wx - hx, a.wz - hz) - Math.hypot(c.wx - hx, c.wz - hz));
@@ -641,7 +666,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     for (const u of need) {
       const s = free[sent];
       if (!s) break;
-      vacate(u);
+      release(u);
       const [dx, dz] = doorOf(s);
       const path = nav.findPath(u.x, u.z, dx, dz);
       if (!path && Math.hypot(u.x - dx, u.z - dz) > 4) { free.splice(sent, 1); continue; }
@@ -665,7 +690,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
   const rangeRing = new THREE.Mesh(new THREE.RingGeometry(0.992, 1, 96).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#ff9d3c', transparent: true, opacity: 0.45, depthWrite: false, depthTest: false, toneMapped: false }));
   for (const m of [aimRing, aimDisc, rangeRing]) { m.position.y = 0.3; m.renderOrder = 18; m.visible = false; scene.add(m); }
   const spreadAt = (d) => 5 + 0.03 * d;
-  const mortarsOf = (list) => list.filter((u) => u.alive && !u.broken && u.role === 'mortar');
+  const mortarsOf = (list) => list.filter((u) => u.alive && !u.broken && u.role === 'mortar' && !u.riding);
   // Viser sigtet for de valgte morterer (eller for et kast: mode = 'frag' / 'smoke'). Uden x skjules det.
   function aim(list, x, z, mode = 'mortar') {
     if (mode !== 'mortar' && x !== undefined && x !== null) {
@@ -708,6 +733,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     u.mcool = MORTAR.reload * (u.team === 'enemy' ? 2 : 1);
     u.firedT = now;
     hearShot(u);
+    snd('thump', u.x, u.z);
     const dx = (ms.x - u.x) / (d || 1), dz = (ms.z - u.z) / (d || 1);
     puff(u.x + dx * 1.6, 2.2, u.z + dz * 1.6, '#ffd98a', 4.5, 0.12, true);
     puff(u.x + dx * 1.6, 2.4, u.z + dz * 1.6, '#b9b3a6', 3.5, 0.9, false);
@@ -774,8 +800,10 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     if (!hb && !nav.isBlocked(x, z)) {
       addCrater(x, z, o.crater[0] + rand() * o.crater[1], rand);
     }
+    snd(o.power >= 1 ? 'boom' : 'frag', x, z);
+    veh.shelled(x, z, o.power);
     for (const e of units) {
-      if (!e.alive) continue;
+      if (!e.alive || e.riding) continue;
       const d = Math.hypot(e.x - x, e.z - z);
       if (d > far) continue;
       // mure skærmer: er granaten slået ned i et hus, rammer den dem derinde; ellers er folk i huse godt beskyttet
@@ -903,7 +931,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
   // Hvem i listen kan kaste til (x, z)? Nærmeste først.
   function throwers(list, x, z, kind) {
     const smoke = kind === 'smoke', range = smoke ? SMOKESCREEN.range : GRENADE.range, min = smoke ? 3 : GRENADE.min;
-    return list.filter((u) => u.alive && !u.broken && (smoke ? u.smokes : u.frags) > 0 && now - u.grenT > 1.5)
+    return list.filter((u) => u.alive && !u.broken && !u.riding && (smoke ? u.smokes : u.frags) > 0 && now - u.grenT > 1.5)
       .map((u) => [Math.hypot(u.x - x, u.z - z), u]).filter(([d]) => d >= min && d <= range).sort((a, b) => a[0] - b[0]).map(([, u]) => u);
   }
   // Soldaten kaster mod (x, z). Granaten kan ikke flyve gennem huse: den falder ned foran muren,
@@ -993,19 +1021,64 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     }
     for (const l of flashes) { l.userData.t = Math.min(1, l.userData.t + dt * 4.5); l.intensity = 1500 * (l.userData.p || 1) * (1 - l.userData.t) ** 2; }
   }
-  // Varmekilder til efterbehandlingen: brændende huse og bilvrag
-  function heat() {
-    const out = [];
-    for (const b of burning) out.push({ x: b.box.cx, y: topOf(b) * 0.6, z: b.box.cz, size: b.fire.size, k: Math.min(1, b.fire.t / 6) * Math.min(1, (MORTAR.burn - b.fire.t) / 10) });
-    for (const w of wrecks) out.push({ x: w.x, y: 1.5, z: w.z, size: 6, k: Math.min(1, w.t / 2) * Math.min(1, (46 - w.t) / 14) });
-    return out.filter((f) => f.k > 0.05).sort((p, q) => Math.hypot(p.x - cam.x, p.z - cam.z) - Math.hypot(q.x - cam.x, q.z - cam.z));
+  // Nærmeste ild til kameraet (til lyden af brand): { x, z, k } eller null
+  function nearestFire() {
+    let best = null, bd = Infinity;
+    const see = (x, z, k) => { const d = Math.hypot(x - cam.x, z - cam.z); if (k > 0.05 && d < bd) { bd = d; best = { x, z, k }; } };
+    for (const b of burning) see(b.box.cx, b.box.cz, Math.min(1, b.fire.t / 6) * Math.min(1, (MORTAR.burn - b.fire.t) / 10));
+    for (const w of wrecks) see(w.x, w.z, 0.6 * Math.min(1, w.t / 2) * Math.min(1, (46 - w.t) / 14));
+    return best;
+  }
+
+  // ---------- Panserværnsraketter ----------
+  const rockets = [];
+  function fireRocket(u, v, st) {
+    const d = Math.hypot(v.x - u.x, v.z - u.z) || 1, dx = (v.x - u.x) / d, dz = (v.z - u.z) / d;
+    u.at--; u.atCool = AT.reload; u.firedT = now; u.anim.kick = 0.12;
+    v.inbound = (v.inbound || 0) + 1;
+    if (u.launcher && u.at <= 0) u.launcher.visible = false;      // røret er tomt og smides
+    hearShot(u);
+    snd('whoosh', u.x, u.z);
+    const chance = 0.8 * (v.speed > 2 ? 0.6 : 1) * (1 - 0.4 * (d / AT.range)) * (1 - 0.7 * u.supp) * (st ? 1.1 : 1);
+    let r = rockets.find((r) => !r.live);
+    if (!r) { r = { mesh: new THREE.Mesh(world.props.rocket, propMat) }; r.mesh.scale.setScalar(1.6); scene.add(r.mesh); rockets.push(r); }
+    const over = 5 + rand() * 9, side = (rand() - 0.5) * 7;
+    Object.assign(r, { live: true, ax: u.x + dx, ay: 2, az: u.z + dz, v, hit: rand() < Math.min(0.9, chance), bx: v.x + dx * over - dz * side, bz: v.z + dz * over + dx * side, t: 0, T: d / AT.speed, e: 0 });
+    r.mesh.visible = true;
+    // glimt forude og bagblæst bagud
+    puff(u.x + dx * 1.2, 2.1, u.z + dz * 1.2, '#ffd98a', 5, 0.12, true);
+    for (let i = 0; i < 6; i++) fire.emit(SMOKE, u.x - dx * (1.5 + i * 0.7), 1.6, u.z - dz * (1.5 + i * 0.7), { w: 1.6 + i * 0.4, grow: 2.5, life: 1.2 + rand(), vx: -dx * 5, vy: 0.6, vz: -dz * 5, col: SMOKE_GREY, k: 0.6 });
+  }
+  const rv = new THREE.Vector3();
+  function updateRockets(dt) {
+    for (const r of rockets) {
+      if (!r.live) continue;
+      r.t += dt;
+      const k = Math.min(1, r.t / r.T), tx = r.hit && r.v.alive ? r.v.x : r.bx, tz = r.hit && r.v.alive ? r.v.z : r.bz, ty = r.hit ? 1.5 : 0.3;
+      const x = r.ax + (tx - r.ax) * k, y = r.ay + (ty - r.ay) * k + Math.sin(Math.PI * k) * 0.8, z = r.az + (tz - r.az) * k;
+      r.mesh.position.set(x, y, z);
+      r.mesh.lookAt(rv.set(tx, ty, tz));
+      r.e += dt * 55;
+      while (r.e >= 1) { r.e--; fire.emit(SMOKE, x + (rand() - 0.5) * 0.3, y, z + (rand() - 0.5) * 0.3, { w: 0.7 + rand() * 0.5, grow: 2.2, life: 0.9 + rand() * 0.8, vy: 0.4, col: SMOKE_WHITE, k: 0.5 }); }
+      if (k < 1) continue;
+      r.live = false; r.mesh.visible = false;
+      r.v.inbound = Math.max(0, (r.v.inbound || 0) - 1);
+      if (r.hit && r.v.alive) {
+        blastFx(tx, 1.2, tz, 0.45, false);
+        snd('frag', tx, tz, 1.2);
+        if (api.onBlast) api.onBlast(tx, tz, 0.5);
+        veh.hit(r.v, rand() < 0.6 ? 3 : 2, { x: r.ax, z: r.az });
+      } else explode(tx, tz, { ...FRAG, R: 4.5, scar: 2.5 });
+    }
   }
 
   function updateFire(dt, camDist, camX, camZ) {
     updateGrenades(dt);
+    updateRockets(dt);
     for (let i = shells.length - 1; i >= 0; i--) {
       const s = shells[i];
       s.t -= dt;
+      if (!s.wh && s.t < 1.25) { s.wh = true; snd('whistle', s.x, s.z); }
       if (!s.warned && s.t < 0.35) { s.warned = true; tracer(s.x + 3, 46, s.z - 3, s.x, 0.5, s.z); }
       if (s.t <= 0) { shells.splice(i, 1); explode(s.x, s.z); }
     }
@@ -1057,7 +1130,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     const sq = enemySquads[aiNext++ % enemySquads.length];
     const m = sq.members.filter((u) => u.alive && !u.broken);
     if (!m.length) return;
-    if (m.some((u) => u.target)) {
+    if (m.some((u) => u.target || u.vtarget)) {
       sq.quietT = now;
       if (sq.marching) { for (const u of m) { u.path = null; u.queue.length = 0; } sq.marching = false; }
       return;
@@ -1090,10 +1163,11 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
       spotTimer = 0.25;
       for (const e of units) {
         if (!e.alive) continue;
+        if (e.riding) { e.spotted = false; continue; }      // dem bagi en vogn ses ikke
         const c = conceal(e), loud = now - e.firedT < 3;
         let seen = false;
         for (const o of units) {
-          if (o.team === e.team || !o.alive) continue;
+          if (o.team === e.team || !o.alive || o.riding) continue;
           const r = Math.max(15, o.w.sight * c), dx = e.x - o.x, dz = e.z - o.z, d2 = dx * dx + dz * dz;
           if (d2 >= r * r) continue;
           // synsfelt: bagud ses kun det helt nære, medmindre målet afslører sig ved at skyde
@@ -1104,6 +1178,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
           const rf = Math.max(15, r * f);
           if (d2 < rf * rf && sees(o.x, o.z, e.x, e.z)) { seen = true; break; }
         }
+        if (!seen) seen = veh.observes(e, c);
         if (e.team === 'enemy' && state.fog) { if (seen) setGhost(e, false); else if (e.spotted) setGhost(e, true); }
         e.spotted = seen;
       }
@@ -1122,7 +1197,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
           if (u.deadProne) {
             // en liggende soldat bliver liggende, men ruller om på siden, så han ikke ligner en levende
             u.body.rotation.x = 0;
-            u.body.rotation.z = g * u.deadRoll * 1.35;
+            u.body.rotation.z = g * u.deadRoll * (u.deadVar % 3 === 2 ? 0.25 : 1.35);
             u.body.position.y = g * 0.12;
           } else if (kind === 2) {
             // synker i knæ og vælter om på siden
@@ -1138,22 +1213,19 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
             u.body.position.y = g * (kind === 1 ? 0.26 : 0.4);
           }
           // slynget væk af en eksplosion
+          // kroppen drejer lidt i faldet, så de faldne ikke ligger på linje
+          const e = 1 - (1 - k) * (1 - k);
+          u.body.rotation.y = u.deadFace + u.spin * e;
           if (u.throwH) {
-            const e = 1 - (1 - k) * (1 - k);
             u.body.position.x = u.throwX * e; u.body.position.z = u.throwZ * e;
             u.body.position.y += u.throwH * Math.sin(Math.PI * Math.min(1, k * 1.15));
-            u.body.rotation.y = u.deadFace + u.spin * e;
           }
-          if (u.rig) poseFall(u.rig, a, k, kind, u.deadRoll);
-          if (u.fall >= 1) {
-            if (u.throwH) { u.x += u.throwX; u.z += u.throwZ; u.body.position.x = u.body.position.z = 0; u.throwH = 0; u.g.position.set(u.x, 0, u.z); }
-            placePool(u);
-          }
-        } else if (u.pool && u.pool.scale.x < u.poolSize) {
-          u.pool.scale.setScalar(Math.min(u.poolSize, u.pool.scale.x + dt * 0.12));   // blodpølen breder sig langsomt
+          if (u.rig) poseFall(u.rig, a, k, kind, u.deadRoll, u.deadVar);
+          if (u.fall >= 1 && u.throwH) { u.x += u.throwX; u.z += u.throwZ; u.body.position.x = u.body.position.z = 0; u.throwH = 0; u.g.position.set(u.x, 0, u.z); }
         }
         continue;
       }
+      if (u.riding) { u.supp = 0; u.moving = false; u.target = null; continue; }      // sidder i en vogn
       const w = u.w;
       // nedkæmpning klinger af, når der ikke længere skydes efter soldaten
       if (now - u.lastIncoming > 1.2) u.supp = Math.max(0, u.supp - 0.14 * dt);
@@ -1210,17 +1282,27 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
           u.scan = 0.3;
           let best = null, bd = w.range;
           for (const e of units) {
-            if (!e.alive || e.team === u.team || !e.spotted) continue;
+            if (!e.alive || e.team === u.team || !e.spotted || e.riding) continue;
             const d = Math.hypot(e.x - u.x, e.z - u.z);
             if (d < bd && sees(u.x, u.z, e.x, e.z)) { bd = d; best = e; }
           }
+          u.vtarget = u.at > 0 ? veh.targetFor(u, AT.range) : null;
           // et nyt mål uden for synsfeltet koster et øjebliks reaktionstid
           if (best && best !== u.target && Math.abs(angDiff(u.face, Math.atan2(best.x - u.x, best.z - u.z))) > FOV_FRONT) u.cool = Math.max(u.cool, 0.8);
           u.target = best;
         }
-        if (u.target && !u.target.alive) u.target = null;
-        u.cool -= dt;
-        if (u.target) {
+        if (u.target && (!u.target.alive || u.target.riding)) u.target = null;
+        if (u.vtarget && (!u.vtarget.alive || u.at <= 0)) u.vtarget = null;
+        u.cool -= dt; u.atCool -= dt;
+        const vt = u.vtarget;
+        if (vt && u.atCool <= 0 && !u.moving && !u.hold && !vt.inbound && Math.hypot(vt.x - u.x, vt.z - u.z) > AT.min) {      // én raket ad gangen mod hver vogn
+          // en fjendtlig vogn i sigte: panserværnsvåbnet går forud for riflen
+          const aim = Math.atan2(vt.x - u.x, vt.z - u.z);
+          u.alertT = now; aiming = true; u.faceTo = aim;
+          if (dt > 0 && u.still >= AT.setup && now - u.surpriseT >= SURPRISE && u.supp < PINNED && Math.abs(angDiff(u.face, aim)) < 0.3) {
+            if (sees(u.x, u.z, vt.x, vt.z)) fireRocket(u, vt, st); else u.vtarget = null;
+          }
+        } else if (u.target) {
           const e = u.target;
           u.alertT = now;
           const aim = Math.atan2(e.x - u.x, e.z - u.z);
@@ -1252,6 +1334,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
             const off = Math.abs(angDiff(e.face, Math.atan2(u.x - e.x, u.z - e.z)));
             const flank = off > FOV_SIDE ? 1.5 : off > FOV_FRONT ? 1.2 : 1;                  // ild i siden eller ryggen
             hearShot(u);
+            snd(u.role === 'mg' ? 'mg' : u.role === 'sniper' ? 'sniper' : 'rifle', u.x, u.z);
             if (!u.in) { const ca = aim - 1.5 + (rand() - 0.5), cd = 0.7 + rand() * 0.9; marks.casing(u.x + Math.sin(ca) * cd, u.z + Math.cos(ca) * cd, rand() * 6.283); }
             const chance = w.acc * (u.moving ? 0.4 : STEADY[st]) * (u.role === 'mg' && st === 2 ? 1.4 : 1) * (e.moving ? 0.7 : 1)
               * COVER[ep] * COVER_MUL[cv] * (1 - 0.4 * (dist / w.range)) * (1 - 0.8 * u.supp) * surprise * flank;
@@ -1260,7 +1343,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
             const push = w.supp * (cv ? 0.6 : 1) * (surprise > 1 ? 1.6 : 1) * (hit ? 1.5 : 1);
             const hr = HEAR * w.loud;
             for (const o of units) {
-              if (o === e || !o.alive || o.team !== e.team) continue;
+              if (o === e || !o.alive || o.team !== e.team || o.riding) continue;
               const dx = o.x - e.x, dz = o.z - e.z;
               if (dx * dx + dz * dz < w.suppR * w.suppR) suppress(o, push * 0.5, u, cv);
               else if (o.team === 'enemy' && !o.target && now - o.lastIncoming > 4 && (o.x - u.x) ** 2 + (o.z - u.z) ** 2 < hr * hr) {
@@ -1303,7 +1386,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
             puff(mx, my, mz, '#ffd98a', u.role === 'mg' ? 3.0 : 2.4, 0.07, true);
           }
         } else u.burst = 0;
-      } else u.target = null;
+      } else { u.target = null; u.vtarget = null; }
       // fjenden lægger røg mellem sig og ilden, når den bliver trykket ned i det åbne
       if (u.team === 'enemy' && u.smokes > 0 && u.supp > 0.45 && !u.in && !u.broken && dt > 0 && now - u.grenT > 5 && now - u.threatT < 3 && now >= u.threatT && rand() < dt * 0.1) {
         const px = u.x + Math.sin(u.threatDir) * 13, pz = u.z + Math.cos(u.threatDir) * 13;
@@ -1363,11 +1446,11 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     };
     for (let i = 0; i < units.length; i++) {
       const a = units[i];
-      if (!a.alive || a.in || a.passT > now) continue;
+      if (!a.alive || a.in || a.riding || a.passT > now) continue;
       const ha = heading(a);
       for (let j = i + 1; j < units.length; j++) {
         const b = units[j];
-        if (!b.alive || b.in || b.passT > now) continue;
+        if (!b.alive || b.in || b.riding || b.passT > now) continue;
         let dx = b.x - a.x, dz = b.z - a.z, d2 = dx * dx + dz * dz;
         if (d2 > 1.7) continue;
         if (d2 < 1e-6) { const r = rand() * 6.283; dx = Math.cos(r) * 0.01; dz = Math.sin(r) * 0.01; d2 = 1e-4; }   // står præcis samme sted
@@ -1386,10 +1469,11 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     }
     for (const u of units) {
       u.g.position.set(u.x, 0, u.z);
-      u.g.visible = u.team === 'player' || !state.fog || u.spotted;   // fjender, ingen af dine soldater har opdaget, vises ikke
+      u.g.visible = (u.team === 'player' || !state.fog || u.spotted) && !u.riding;   // fjender, ingen af dine soldater har opdaget, vises ikke
       u.marker.material.opacity = u.alive ? markerOpacity : 0;
       u.marker.visible = u.alive && markerOpacity > 0.01;
     }
+    veh.update(dt, markerOpacity);
 
     for (const e of units) {
       if (!e.ghost || !e.ghost.visible) continue;
@@ -1435,38 +1519,23 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
     for (const u of list) if (u.alive) u.hold = on;
   }
 
-  // Døde soldater: grå og mørke (så de skiller sig ud fra levende) og med en blodpøl under kroppen
+  // Døde soldater: grå og mørke, så de skiller sig ud fra levende
   const deadMats = new Map();
   function deadMaterial(m) {
     let d = deadMats.get(m);
     if (!d) { d = m.clone(); d.color = new THREE.Color('#6e6a66'); d.roughness = 1; deadMats.set(m, d); }
     return d;
   }
-  const poolGeo = new THREE.CircleGeometry(1, 20).rotateX(-Math.PI / 2);
-  const poolMat = new THREE.MeshBasicMaterial({ color: '#3a0d0b', transparent: true, opacity: 0.85, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
-  const tmpV = new THREE.Vector3();
-  function placePool(u) {
-    if (u.pool) return;
-    const torso = u.rig && u.rig.n.torso;
-    if (torso) torso.getWorldPosition(tmpV); else tmpV.set(u.x, 0, u.z);
-    u.pool = new THREE.Mesh(poolGeo, poolMat);
-    u.pool.position.set(tmpV.x, 0.06, tmpV.z);
-    u.pool.scale.set(0.3, 1, 0.3);
-    u.pool.rotation.y = rand() * 6;
-    u.poolSize = 0.9 + rand() * 0.5;
-    u.pool.renderOrder = 1;
-    scene.add(u.pool);
-  }
-
   // from = skytten eller { x, z, blast } for en eksplosion: afgør hvilken vej soldaten falder
   function kill(u, quiet = false, from = null) {
     u.alive = false;
-    u.mission = null;
+    u.mission = null; u.board = null; u.vtarget = null;
     if (u.tube) u.tube.visible = false;
     vacate(u, true);
     u.deadProne = u.anim.prone > 0.5 ? 1 : 0;
     u.deadRoll = rand() < 0.5 ? -1 : 1;
-    u.deadKind = 0; u.deadFace = u.face; u.throwX = u.throwZ = u.throwH = 0; u.spin = 0;
+    u.deadKind = 0; u.deadFace = u.face; u.throwX = u.throwZ = u.throwH = 0; u.spin = (rand() - 0.5) * 1.1;
+    u.deadVar = (rand() * 12) | 0;
     if (from && !u.deadProne) {
       // skudt forfra: bagover. Bagfra: forover. Fra siden (eller knælende): synker sammen væk fra skuddet.
       const off = angDiff(u.face, Math.atan2(from.x - u.x, from.z - u.z)), ab = Math.abs(off);
@@ -1504,7 +1573,8 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
       v: 1, now, state: { ...state },
       units: units.map((u) => {
         const o = { x: r1(u.x), z: r1(u.z), f: Math.round(u.face * 100) / 100, hp: u.hp, a: u.alive ? 1 : 0 };
-        if (!u.alive) { o.dp = u.deadProne; o.dr = u.deadRoll; if (u.deadKind) o.dk = u.deadKind; return o; }
+        if (!u.alive) { o.dp = u.deadProne; o.dr = u.deadRoll; if (u.deadKind) o.dk = u.deadKind; o.dv = u.deadVar; o.ds = Math.round(u.spin * 100) / 100; return o; }
+        if (u.hasAT) o.at = u.at;
         o.gr = [u.frags, u.smokes];
         if (u.group) o.g = u.group;
         if (u.stance) o.st = u.stance;
@@ -1524,6 +1594,7 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
       burnt: burnt.map((b) => bi.get(b)),
       craters: addCrater.save(),
       scars: world.saveScars(), marks: marks.save(), smokes: smokes.map((s) => [r1(s.x), r1(s.z), r1(s.t)]),
+      veh: veh.save(),
       squads: enemySquads.map((q) => (q.marching && q.goal ? q.goal.map(r1) : 0)),
     };
   }
@@ -1560,11 +1631,14 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
       if (!o.a) {
         u.anim.prone = o.dp; kill(u, true);
         u.deadProne = o.dp; u.deadRoll = o.dr; u.deadKind = o.dk || 0; u.fall = 0.97;
+        if (o.dv !== undefined) { u.deadVar = o.dv; u.spin = o.ds || 0; }
+        u.at = 0;
         return;
       }
       u.group = o.g || 0; u.stance = o.st || 0; u.hold = !!o.h; u.broken = !!o.br; u.shock = o.sh || 0; u.supp = o.su || 0;
       if (o.am !== undefined) u.ammo = o.am;
       if (o.gr) { u.frags = o.gr[0]; u.smokes = o.gr[1]; }
+      if (o.at !== undefined && u.hasAT) { u.at = o.at; if (u.launcher) u.launcher.visible = u.at > 0; }
       if (u.group) setGroup([u], u.group);
       if (u.stance === 2) u.anim.prone = 1; else if (u.stance === 1) u.anim.kneel = 1;
       if (o.m) u.mission = { x: o.m[0], z: o.m[1], left: o.m[2] };
@@ -1585,11 +1659,47 @@ export function createUnits(scene, nav, data, rand, map, world, counts = { playe
         if (path) { u.path = path; u.pi = 0; u.dest = o.d; }
       }
     });
+    veh.load(d.veh);
     (d.squads || []).forEach((g, i) => { if (g && enemySquads[i]) { enemySquads[i].goal = g; enemySquads[i].marching = true; } });
     for (const k of ['combat', 'fog', 'fires', 'breaks', 'rallies', 'heard', 'ghosts']) if (k in (d.state || {})) state[k] = d.state[k];
     return true;
   }
 
-  Object.assign(api, { units, update, order, garrison, pickBuilding, aim, fireMission, throwOrder, heat, ignite, explode, face, setSelected, setStance, setHold, setGroup, setModel, state, start, save, load });
+  // ---------- Køretøjer ----------
+  veh = createVehicles({
+    scene, nav, rand, units, world, state, W: ROLES.apc, accent: { player: TEAMS.player.accent, enemy: TEAMS.enemy.accent }, markerFor,
+    release, select: setSelected, now: () => now, fire, kill, addShock, blastFx, wrecks, sound: snd, blast: (x, z, p) => { if (api.onBlast) api.onBlast(x, z, p); },
+    sees, coverOf, suppress, tracer, puff, wallMark, nearCam, squads: enemySquads,
+  });
+  {
+    // vognene holder på vejen ved hver sin styrke: dine bag kompagniet, fjendens ved hver sin gruppe
+    const parked = [];
+    const park = (team, cx, cz, face, min, squadI = -1) => {
+      let best = null, bd = Infinity;
+      for (const v of verts) {
+        const d = Math.hypot(v[0] - cx, v[1] - cz);
+        if (d < min || d >= bd || parked.some((p) => Math.hypot(p[0] - v[0], p[1] - v[1]) < 10)) continue;
+        if (units.some((u) => (u.x - v[0]) ** 2 + (u.z - v[1]) ** 2 < 36)) continue;
+        bd = d; best = v;
+      }
+      if (!best) return;
+      parked.push(best);
+      veh.make(team, best[0], best[1], face, squadI);
+    };
+    const nOf = (c) => (c >= 12 ? Math.max(1, Math.round(c / APC.per)) : 0);
+    const toFoe = Math.atan2(enemyBase[0] - start[0], enemyBase[1] - start[1]);
+    for (let i = 0; i < nOf(counts.player); i++) park('player', start[0], start[1], toFoe, 16);
+    const ne = nOf(counts.enemy);
+    for (let i = 0; i < ne; i++) { const si = Math.floor((i * spots.length) / ne), sp = spots[si]; park('enemy', sp[0], sp[1], Math.atan2(start[0] - sp[0], start[1] - sp[1]), 8, si); }
+  }
+  // Hvor mange er tilbage, og hvor mange er faldet? { player: { alive, dead, apc, apcLost }, enemy: { ... } }
+  function tally() {
+    const t = { player: { alive: 0, dead: 0, apc: 0, apcLost: 0 }, enemy: { alive: 0, dead: 0, apc: 0, apcLost: 0 } };
+    for (const u of units) t[u.team][u.alive ? 'alive' : 'dead']++;
+    for (const v of veh.list) t[v.team][v.alive ? 'apc' : 'apcLost']++;
+    return t;
+  }
+
+  Object.assign(api, { units, vehicles: veh.list, board: veh.board, unload: veh.unload, tally, nearestFire, update, order, garrison, pickBuilding, aim, fireMission, throwOrder, ignite, explode, face, setSelected, setStance, setHold, setGroup, setModel, state, start, save, load });
   return api;
 }

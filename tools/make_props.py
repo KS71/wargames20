@@ -602,6 +602,142 @@ def smoke_can():
 
 
 # =====================================================================================
+# Pansret mandskabsvogn (8 hjul), panserværnsvåben og raket
+# =====================================================================================
+# Vognen er malet i lyse gråtoner med mørkere sløringspletter; spillet lægger holdets farve ovenpå.
+# Skrog, hjul og våbenstation er hver sit net, så hjulene kan rulle og våbnet dreje.
+APC_WHEELS_Y = (-2.55, -1.05, 0.75, 2.25)      # akslernes plads langs vognen (forenden er -y)
+APC_WHEEL_X, APC_WHEEL_R = 1.2, 0.62
+
+
+def _paint(k=1.0, spots=True):
+    base = C('#d4d3c8')
+
+    def fn(c, n, co):
+        v = noise.noise(co * 0.62 + Vector((3.1, 1.7, 7.3))) + 0.3 * noise.noise(co * 1.9)
+        camo = 1.0 - 0.45 * clamp((v + 0.05) / 0.08) if spots else 1.0
+        light = 0.78 + 0.22 * clamp(n.z * 0.5 + 0.5) + 0.06 * clamp((co.z - 0.6) / 1.7)
+        return base * (k * camo * light)
+    return fn
+
+
+def apc_hull():
+    """Skroget: bådformet bund, skrå sider og en lang skrå forplade. Bagest en rampe til mandskabet."""
+    m = Model('apc_hull')
+    dark, glass, lamp_c, red = C('#1b1d1c'), C('#1a2632'), C('#f3ecc8'), C('#8f1d16')
+    full = [(0.78, 0.5), (1.38, 1.02), (1.4, 1.5), (1.14, 2.22)]
+    stations = [(3.62, full), (-1.45, full),
+                (-3.05, [(0.74, 0.62), (1.32, 1.06), (1.32, 1.42), (1.1, 1.66)]),
+                (-3.72, [(0.62, 0.98), (1.12, 1.14), (1.12, 1.3), (0.96, 1.4)])]
+    before = set(m.bm.faces)
+    rings = []
+    for y, sec in stations:
+        pts = [(x, z) for x, z in sec] + [(-x, z) for x, z in reversed(sec)]
+        rings.append([m.bm.verts.new((x, y, z)) for x, z in pts])
+    n = len(rings[0])
+    for a, b in zip(rings, rings[1:]):
+        for k in range(n):
+            m.bm.faces.new((a[k], b[k], b[(k + 1) % n], a[(k + 1) % n]))
+    m.bm.faces.new(rings[0][::-1])
+    m.bm.faces.new(rings[-1])
+    hull = m.since(before)
+    edges = list({e for f in hull for e in f.edges})
+    bmesh.ops.subdivide_edges(m.bm, edges=edges, cuts=3, use_grid_fill=True)
+    bmesh.ops.recalc_face_normals(m.bm, faces=m.since(before))
+    m.paint(m.since(before), _paint())
+
+    # bagrampe med en lille dør, og baglygter
+    m.box((1.75, 0.07, 1.45), (0, 3.65, 1.42), _paint(0.86, False))
+    m.box((0.62, 0.05, 1.0), (0.25, 3.7, 1.3), _paint(0.74, False))
+    m.box((0.06, 0.06, 0.2), (0.0, 3.74, 1.35), lambda c, n, co: dark)
+    for sx in (-1, 1):
+        m.box((0.16, 0.05, 0.1), (sx * 1.12, 3.65, 1.3), lambda c, n, co: red)
+        m.box((0.3, 0.3, 0.55), (sx * 1.05, 3.5, 2.05), _paint(0.7, False))            # kasser på bagenden
+    # forlygter, førerens ruder og bølgebryder på forpladen
+    for sx in (-1, 1):
+        m.box((0.2, 0.08, 0.13), (sx * 0.8, -3.74, 1.2), lambda c, n, co: lamp_c)
+        m.box((0.26, 0.1, 0.17), (sx * 0.8, -3.7, 1.2), _paint(0.6, False))
+    for x in (-0.72, -0.36, 0.0):
+        m.box((0.3, 0.06, 0.14), (x + 0.36, -1.72, 2.12), lambda c, n, co: glass, rot=(radians(-62), 0, 0))
+    m.box((2.0, 0.05, 0.5), (0, -2.85, 1.86), _paint(0.82, False), rot=(radians(-62), 0, 0))
+    # tag: luger, ventilation og stuvekasser langs siderne
+    for x, y, r in ((0.5, -1.0, 0.33), (-0.5, 0.2, 0.3), (0.42, 2.1, 0.36), (-0.42, 2.1, 0.36)):
+        m.tube([(x, y, 2.2), (x, y, 2.29)], [r, r * 0.92], 10, _paint(0.8, False), cap=True)
+    m.box((0.7, 1.0, 0.1), (-0.55, -1.1, 2.25), _paint(0.62, False))                    # motorrist
+    for i in range(5):
+        m.box((0.62, 0.05, 0.03), (-0.55, -1.5 + i * 0.2, 2.31), lambda c, n, co: dark)
+    for sx in (-1, 1):
+        m.box((0.18, 3.6, 0.42), (sx * 1.34, 1.2, 1.78), _paint(0.9), rot=(0, radians(sx * 18), 0))     # stuvekasser
+        for y in (-0.2, 1.0, 2.2):
+            m.box((0.2, 0.05, 0.44), (sx * 1.35, y, 1.78), _paint(0.6, False), rot=(0, radians(sx * 18), 0))
+        m.box((0.42, 6.3, 0.05), (sx * 1.32, 0.05, 1.3), _paint(0.7, False))            # skærme over hjulene
+        m.box((0.05, 0.4, 0.3), (sx * 1.2, -3.3, 1.52), lambda c, n, co: dark)          # spejle
+        m.tube([(sx * 1.05, 3.3, 2.2), (sx * 1.05, 3.3, 3.6)], [0.018, 0.008], 4, lambda c, n, co: dark)   # antenner
+    m.tube([(1.44, -1.4, 1.75), (1.44, 0.1, 1.75)], [0.09, 0.09], 6, '#3a3a36', cap=True)                    # udstødning
+    m.box((0.12, 0.5, 0.06), (0, -3.5, 0.9), lambda c, n, co: dark)                       # trækøje
+    # aksler og undervogn (mørk)
+    m.box((1.3, 6.2, 0.3), (0, -0.1, 0.52), lambda c, n, co: dark * 1.3)
+    for y in APC_WHEELS_Y:
+        m.tube([(-APC_WHEEL_X + 0.2, y, APC_WHEEL_R), (APC_WHEEL_X - 0.2, y, APC_WHEEL_R)], [0.09, 0.09], 5, lambda c, n, co: dark * 1.4)
+    return m.build()
+
+
+def apc_wheel():
+    """Ét hjul; akslen går langs x gennem (0,0,0), ydersiden vender mod +x."""
+    m = Model('apc_wheel')
+    R, W = APC_WHEEL_R, 0.42
+    tyre = lambda c, n, co: C('#161717') * (0.85 + 0.5 * abs(noise.noise(co * 9.0)))
+    prof = [(-W / 2, R * 0.62), (-W / 2, R * 0.93), (-W * 0.3, R), (W * 0.3, R), (W / 2, R * 0.93), (W / 2, R * 0.6)]
+    m.tube([(x, 0, 0) for x, r in prof], [r for x, r in prof], 12, tyre)
+    m.tube([(W / 2 - 0.05, 0, 0), (W / 2 - 0.01, 0, 0)], [R * 0.6, R * 0.56], 12, _paint(0.72, False), cap=True)       # fælg
+    m.tube([(W / 2 - 0.02, 0, 0), (W / 2 + 0.05, 0, 0)], [0.16, 0.12], 8, _paint(0.5, False), cap=True)                 # nav
+    for i in range(6):
+        a = i * pi / 3
+        m.box((0.03, 0.05, 0.05), (W / 2, cos(a) * R * 0.38, sin(a) * R * 0.38), lambda c, n, co: C('#22231f'))        # bolte
+    return m.build()
+
+
+def apc_turret():
+    """Fjernbetjent våbenstation med tungt maskingevær. Drejer om (0,0,0); piben peger mod -y."""
+    m = Model('apc_turret')
+    dark = lambda c, n, co: C('#1c1d1f') * (1 + 0.2 * n.z)
+    m.tube([(0, 0, 0), (0, 0, 0.14)], [0.36, 0.3], 10, _paint(0.7, False), cap=True)       # drejekrans
+    m.box((0.26, 0.4, 0.42), (0, 0.02, 0.35), _paint(0.82, False))                         # sokkel
+    m.box((0.16, 0.95, 0.17), (0.02, -0.25, 0.58), dark)                                   # våbenhus
+    m.tube([(0.02, -0.7, 0.58), (0.02, -1.55, 0.58)], [0.04, 0.034], 6, dark)              # pibe
+    m.tube([(0.02, -1.55, 0.58), (0.02, -1.72, 0.58)], [0.052, 0.052], 6, dark, cap=True)  # mundingsbremse
+    m.box((0.3, 0.36, 0.3), (-0.26, -0.02, 0.5), _paint(0.6, False))                       # ammunitionskasse
+    m.box((0.22, 0.22, 0.24), (0.27, -0.12, 0.6), _paint(0.74, False))                     # sigte
+    m.box((0.16, 0.03, 0.14), (0.27, -0.24, 0.61), lambda c, n, co: C('#1a2632'))
+    for x in (-0.3, 0.3):                                                                  # røgkastere
+        for i in range(3):
+            m.tube([(x, 0.26, 0.26 + i * 0.09), (x * 1.5, 0.12, 0.33 + i * 0.09)], [0.035, 0.035], 5, dark, cap=True)
+    return m.build()
+
+
+def at_launcher():
+    """Skulderbåret panserværnsvåben; midten i (0,0,0), mundingen mod -y."""
+    m = Model('at_launcher')
+    green = lambda k=1.0: (lambda c, n, co: C('#4b5536') * (k * (1 + 0.2 * n.z)))
+    m.tube([(0, 0.52, 0), (0, 0.44, 0), (0, -0.44, 0), (0, -0.52, 0)], [0.062, 0.046, 0.046, 0.06], 8, green())
+    m.tube([(0, 0.44, 0), (0, 0.3, 0)], [0.052, 0.052], 8, lambda c, n, co: C('#1d1e1c'))
+    m.tube([(0, -0.3, 0), (0, -0.44, 0)], [0.052, 0.052], 8, lambda c, n, co: C('#1d1e1c'))
+    m.box((0.03, 0.09, 0.09), (0, -0.12, -0.085), lambda c, n, co: C('#1d1e1c'))            # greb
+    m.box((0.03, 0.07, 0.08), (0, 0.1, -0.08), lambda c, n, co: C('#1d1e1c'))
+    m.box((0.035, 0.1, 0.06), (-0.05, -0.05, 0.065), green(0.7))                           # sigte
+    return m.build()
+
+
+def rocket():
+    """Raketten i flugt; spidsen mod -y."""
+    m = Model('rocket')
+    m.tube([(0, 0.3, 0), (0, -0.2, 0), (0, -0.36, 0)], [0.035, 0.04, 0.004], 6, '#5a5f4c', cap=False)
+    for a in range(4):
+        m.box((0.004, 0.14, 0.12), (cos(a * pi / 2) * 0.06, 0.26, sin(a * pi / 2) * 0.06), '#33362e', rot=(0, -a * pi / 2, 0))
+    return m.build()
+
+
+# =====================================================================================
 for fn, name in ((tree_oak, 'tree_oak'), (tree_birch, 'tree_birch'), (tree_small, 'tree_small'), (tree_forest, 'tree_forest'), (tree_conifer, 'tree_conifer'), (bush, 'bush')):
     fn(name, True)
     fn(name + '_lo', False)
@@ -610,6 +746,7 @@ tree_bare()
 lamp(); shelter(); shelter_glass(); fence_wood(); fence_steel(); container(); skip()
 sign('sign_round', 'round'); sign('sign_tri', 'tri'); sign('sign_rect', 'rect')
 bench(); bin_(); wheelie(); grenade(); smoke_can()
+apc_hull(); apc_wheel(); apc_turret(); at_launcher(); rocket()
 
 # stil modellerne op på række, så filen er til at se på i Blender (spillet ser bort fra placeringen)
 x = 0.0
@@ -655,7 +792,8 @@ if PREVIEW:
     cam.clip_end = 2000
     rows = (('trees', [o for o in objects if o.location.y < 1 and o.name.startswith(('tree', 'bush', 'hedge'))], 0),
             ('trees_lo', [o for o in objects if o.location.y > 1], 7),
-            ('city', [o for o in objects if o.location.y < 1 and not o.name.startswith(('tree', 'bush', 'hedge', 'grenade', 'smoke'))], 0))
+            ('city', [o for o in objects if o.location.y < 1 and not o.name.startswith(('tree', 'bush', 'hedge', 'grenade', 'smoke', 'apc', 'at_', 'rocket'))], 0),
+            ('apc', [o for o in objects if o.name.startswith(('apc', 'at_', 'rocket'))], 0))
     for name, objs, yc in rows:
         for o in objects:
             o.hide_render = o not in objs and not (o.name == 'shelter_glass' and name == 'city')
@@ -664,6 +802,10 @@ if PREVIEW:
         cx, dist = (x0 + x1) / 2, (x1 - x0) * 2.45
         co.location = (cx, yc - dist * 0.64, dist * 0.77)
         co.rotation_euler = (Vector((cx, yc, 2.6)) - co.location).to_track_quat('-Z', 'Y').to_euler()
+        if name == 'apc':                 # køretøjet ses skråt forfra
+            hx = objs[0].location.x
+            co.location = (hx + 30, -40, 19)
+            co.rotation_euler = (Vector((hx + 3.2, 0, 1.2)) - co.location).to_track_quat('-Z', 'Y').to_euler()
         sc.render.filepath = os.path.join(ROOT, 'tools', 'preview_props_%s.png' % name)
         bpy.ops.render.render(write_still=True)
     for o in objects:

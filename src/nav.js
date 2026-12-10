@@ -303,11 +303,11 @@ export function buildNav(M, data, buildings) {
     return out.reverse();
   }
 
-  // opts = { cache: Map (deles af en hel ordre), lane: sideforskydning i meter langs vejen }
+  // opts = { cache: Map (deles af en hel ordre), lane: sideforskydning i meter langs vejen, road: følg vejnettet også på korte ture }
   function findPath(sx, sz, tx, tz, opts = {}) {
     [sx, sz] = nearestFree(sx, sz);
     [tx, tz] = nearestFree(tx, tz);
-    const far = Math.hypot(tx - sx, tz - sz) > DIRECT;
+    const far = Math.hypot(tx - sx, tz - sz) > (opts.road ? 70 : DIRECT);      // road: køretøjer holder sig til vejene
     if (!far) { const p = astar(sx, sz, tx, tz); if (p) return p; }
     const a = nearestNode(sx, sz, tx, tz), b = nearestNode(tx, tz, sx, sz);
     if (a < 0 || b < 0) return null;

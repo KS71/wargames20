@@ -1,6 +1,5 @@
 // Efterbehandling af billedet: scenen tegnes først til et billede med højt lysomfang, og derefter lægges
 //  - skær om alt meget lyst (mundingsild, sporlys, flammer, eksplosioner),
-//  - varmedis over brande (billedet flimrer over ilden),
 //  - let uskarphed øverst og nederst, når kameraet er tæt på (giver dybde og et "miniature"-præg),
 //  - filmisk toneomfang, lidt farvetoning, mørke hjørner og fint korn.
 // Kan slås fra på langsomme maskiner; så tegnes scenen direkte som før.
@@ -10,19 +9,16 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 
-const HEAT = 4;      // højst så mange brande flimrer på én gang
-
 const FINAL = {
   uniforms: {
     tDiffuse: { value: null }, res: { value: new THREE.Vector2(1, 1) }, time: { value: 0 }, exposure: { value: 1 },
-    tilt: { value: 0 }, heat: { value: Array.from({ length: HEAT }, () => new THREE.Vector4(0, 0, 0, 0)) }, flash: { value: 0 },
+    tilt: { value: 0 }, flash: { value: 0 },
   },
   vertexShader: /* glsl */ `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
   fragmentShader: /* glsl */ `
 uniform sampler2D tDiffuse;
 uniform vec2 res;
 uniform float time, exposure, tilt, flash;
-uniform vec4 heat[${HEAT}];      // midte (skærm 0..1), radius, styrke
 varying vec2 vUv;
 
 vec3 acesFit(vec3 v) { vec3 a = v * (v + 0.0245786) - 0.000090537; vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081; return a / b; }
@@ -35,16 +31,6 @@ float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32)
 
 void main() {
   vec2 uv = vUv;
-  float aspect = res.x / res.y;
-  // varmedis: luften bølger i en søjle over hver brand
-  for (int i = 0; i < ${HEAT}; i++) {
-    vec4 h = heat[i];
-    if (h.w <= 0.0) continue;
-    vec2 d = (uv - h.xy) * vec2(aspect, 1.0);
-    d.y -= h.z * 0.7;
-    float m = smoothstep(h.z * 1.5, 0.0, length(d * vec2(1.0, 0.55))) * h.w;
-    uv += m * 0.0032 * vec2(sin(uv.y * 190.0 - time * 11.0 + uv.x * 40.0), cos(uv.x * 150.0 + time * 8.0));
-  }
   vec3 col = texture2D(tDiffuse, uv).rgb;
   // uskarphed mod skærmens top og bund
   float blur = tilt * smoothstep(0.27, 0.5, abs(vUv.y - 0.5));
@@ -84,7 +70,6 @@ export function createPost(renderer, scene, camera) {
   composer.addPass(final);
   const u = final.uniforms;
   u.res.value.copy(size);
-  const p = new THREE.Vector3();
   let flash = 0;
 
   return {
@@ -93,23 +78,12 @@ export function createPost(renderer, scene, camera) {
       composer.setSize(size.x, size.y);
       u.res.value.copy(size);
     },
-    // fires = [{ x, y, z, size, k }] i verden; de nærmeste ${HEAT} får varmedis
-    render(dt, time, camDist, fires = []) {
+    render(dt, time, camDist) {
       u.time.value = time;
       u.exposure.value = renderer.toneMappingExposure;
       u.tilt.value = 2.3 * (size.y / 1080) * (1 - THREE.MathUtils.smoothstep(camDist, 90, 420));
       flash = Math.max(0, flash - dt * 4);
       u.flash.value = flash;
-      let n = 0;
-      for (const f of fires) {
-        if (n >= HEAT) break;
-        p.set(f.x, f.y, f.z).project(camera);
-        if (p.z > 1 || Math.abs(p.x) > 1.3 || Math.abs(p.y) > 1.3) continue;
-        // brandens størrelse på skærmen
-        const r = (f.size / camDist) * 1.1;
-        u.heat.value[n++].set(p.x * 0.5 + 0.5, p.y * 0.5 + 0.5, r, f.k);
-      }
-      for (; n < HEAT; n++) u.heat.value[n].w = 0;
       composer.render(dt);
     },
     flash(v) { flash = Math.max(flash, v); },

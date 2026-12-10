@@ -162,28 +162,64 @@ export function poseRig(rig, s) {
 // på ryggen med et knæ bøjet, forover på maven, eller sunket sammen på siden. Selve vipningen af kroppen styres i units.js.
 // al/ar = overarmenes retning (x = venstre, y = op mod hovedet, z = frem); fl/fr = underarmenes bøjning; gun = riflens sted og retning
 const THROW = [new THREE.Vector3(-0.35, 0.55, -0.75).normalize(), new THREE.Vector3(-0.2, 0.8, 0.6).normalize(), new THREE.Vector3(-0.1, -0.35, 0.93).normalize()];
+// Flere stillinger for hver måde at falde på, så de faldne ikke ligger ens.
 const RAG = [
-  { tl: [-0.2, 0.22], tr: [-0.85, -0.12], sl: 0.25, sr: 1.35, torso: [-0.12, 0, 0.05], head: [-0.25, 0.5, 0.3],
-    al: [0.95, 0.3, -0.15], ar: [-0.8, -0.45, -0.2], fl: [0.2, -0.9, 0.4], fr: [-0.3, -0.85, 0.4], gun: [[-0.66, 1.0, -0.22], [0.35, 1, 0.05]] },
-  { tl: [0.12, 0.2], tr: [0.05, -0.3], sl: 0.5, sr: 0.12, torso: [0.1, 0.15, 0], head: [0.1, 1.1, 0],
-    al: [0.6, 0.75, 0.2], ar: [-0.85, -0.3, 0.25], fl: [-0.3, -0.9, 0.2], fr: [0.5, -0.8, 0.2], gun: [[-0.62, 1.15, 0.14], [-0.45, 1, 0]] },
-  { tl: [-1.0, 0.05], tr: [-0.55, -0.05], sl: 1.45, sr: 0.95, torso: [0.45, 0, 0], head: [0.35, 0, 0.2],
-    al: [0.15, -0.55, 0.8], ar: [-0.15, -0.4, 0.9], fl: [0, -0.7, 0.7], fr: [0, -0.8, 0.6], gun: [[0, 0.95, 0.52], [0.1, 1, 0.25]] },
+  // 0: på ryggen
+  [
+    { tl: [-0.2, 0.22], tr: [-0.85, -0.12], sl: 0.25, sr: 1.35, torso: [-0.12, 0, 0.05], head: [-0.25, 0.5, 0.3],
+      al: [0.95, 0.3, -0.15], ar: [-0.8, -0.45, -0.2], fl: [0.2, -0.9, 0.4], fr: [-0.3, -0.85, 0.4], gun: [[-0.66, 1.0, -0.22], [0.35, 1, 0.05]] },
+    // den ene arm over hovedet, den anden hånd på maven, benene strakt og let spredt
+    { tl: [-0.05, 0.3], tr: [-0.08, -0.34], sl: 0.1, sr: 0.18, torso: [-0.08, 0.1, -0.06], head: [-0.2, -0.75, -0.2],
+      al: [0.45, 0.85, -0.2], ar: [-0.3, -0.92, 0.02], fl: [-0.3, -0.9, 0.12], fr: [0.85, -0.3, 0.4], gun: [[0.6, 0.7, -0.2], [-0.3, 1, 0]] },
+    // begge arme ud til siden, venstre knæ bøjet op
+    { tl: [-0.7, 0.16], tr: [0, -0.3], sl: 1.2, sr: 0.08, torso: [-0.1, -0.08, 0], head: [-0.3, 0.2, 0.1],
+      al: [1, 0.06, -0.16], ar: [-1, 0.12, -0.16], fl: [0, -0.95, 0.25], fr: [0, -0.9, 0.35], gun: [[-0.9, 0.55, -0.22], [1, 0.2, 0]] },
+    // halvt på siden: overkroppen drejet, armene samme vej
+    { tl: [-0.35, 0.1], tr: [-0.6, 0.2], sl: 0.6, sr: 0.95, torso: [-0.05, 0.55, 0.1], head: [-0.1, 0.9, 0.2],
+      al: [0.8, -0.3, -0.1], ar: [0.35, -0.5, 0.75], fl: [0.1, -0.9, 0.3], fr: [0.2, -0.85, 0.4], gun: [[0.75, 0.9, -0.2], [0.2, 1, 0.1]] },
+  ],
+  // 1: forover på maven
+  [
+    { tl: [0.12, 0.2], tr: [0.05, -0.3], sl: 0.5, sr: 0.12, torso: [0.1, 0.15, 0], head: [0.1, 1.1, 0],
+      al: [0.6, 0.75, 0.2], ar: [-0.85, -0.3, 0.25], fl: [-0.3, -0.9, 0.2], fr: [0.5, -0.8, 0.2], gun: [[-0.62, 1.15, 0.14], [-0.45, 1, 0]] },
+    // begge arme oppe ved hovedet
+    { tl: [0.05, 0.36], tr: [0.1, -0.1], sl: 0.15, sr: 0.32, torso: [0.06, -0.1, 0], head: [0.05, -1.0, 0],
+      al: [0.5, 0.85, 0.15], ar: [-0.55, 0.8, 0.15], fl: [-0.6, -0.75, 0.1], fr: [0.55, -0.8, 0.1], gun: [[0.2, 1.75, 0.12], [1, 0.3, 0]] },
+    // armene langs siden, håndfladerne opad
+    { tl: [0.1, 0.1], tr: [0.05, -0.45], sl: 0.3, sr: 0.1, torso: [0.08, 0, 0.06], head: [0.12, 0.95, 0],
+      al: [0.28, -0.92, 0.2], ar: [-0.32, -0.9, 0.16], fl: [0.1, -0.98, 0.1], fr: [-0.1, -0.98, 0.1], gun: [[0.55, 1.2, 0.14], [0.2, 1, 0]] },
+    // den ene arm under kroppen, den anden strakt frem
+    { tl: [0.08, 0.05], tr: [0.3, -0.5], sl: 0.1, sr: 0.75, torso: [0.12, 0.3, 0], head: [0.2, 0.6, 0.15],
+      al: [0.15, 0.98, 0.12], ar: [0.25, -0.8, 0.45], fl: [0.05, -0.98, 0.1], fr: [0.6, -0.6, 0.4], gun: [[-0.5, 1.5, 0.14], [0.6, 1, 0]] },
+  ],
+  // 2: sunket sammen på siden
+  [
+    { tl: [-1.0, 0.05], tr: [-0.55, -0.05], sl: 1.45, sr: 0.95, torso: [0.45, 0, 0], head: [0.35, 0, 0.2],
+      al: [0.15, -0.55, 0.8], ar: [-0.15, -0.4, 0.9], fl: [0, -0.7, 0.7], fr: [0, -0.8, 0.6], gun: [[0, 0.95, 0.52], [0.1, 1, 0.25]] },
+    // mere udstrakt: benene i saks, den ene arm frem og den anden langs kroppen
+    { tl: [-0.4, 0.05], tr: [-0.12, -0.05], sl: 0.65, sr: 0.3, torso: [0.2, 0, 0], head: [0.15, 0, 0.35],
+      al: [0.1, -0.2, 0.95], ar: [-0.12, -0.95, 0.2], fl: [0, -0.9, 0.4], fr: [0, -0.95, 0.25], gun: [[0, 1.25, 0.6], [0.2, 1, 0.5]] },
+    // krummet helt sammen, armene om maven
+    { tl: [-1.25, 0.05], tr: [-1.0, -0.05], sl: 1.7, sr: 1.5, torso: [0.6, 0, 0], head: [0.5, 0, 0.1],
+      al: [0.2, -0.85, 0.5], ar: [-0.2, -0.85, 0.5], fl: [-0.7, -0.3, 0.6], fr: [0.7, -0.3, 0.6], gun: [[0, 0.6, 0.75], [1, 0.3, 0.2]] },
+  ],
 ];
+export const RAG_COUNT = RAG.map((r) => r.length);
 const qa = new THREE.Quaternion(), va = new THREE.Vector3();
-// k = hvor langt faldet er kommet (0..1); kind = 0 bagover, 1 forover, 2 synker sammen på siden; side = ±1
-export function poseFall(rig, s, k, kind, side) {
+// k = hvor langt faldet er kommet (0..1); kind = 0 bagover, 1 forover, 2 synker sammen på siden; side = ±1; variant = hvilken stilling
+export function poseFall(rig, s, k, kind, side, variant = 0) {
   poseRig(rig, s);
   const n = rig.n, e = k * k * (3 - 2 * k), e2 = Math.min(1, k * 1.9), arms = e2 * e2 * (3 - 2 * e2);
   if (s.prone > 0.5) {
     // den liggende bliver liggende: hovedet falder ned, og hænderne slipper
     n.head.rotation.x += (-0.12 - n.head.rotation.x) * e;
     n.head.rotation.z = 0.5 * e * side;
+    if (variant % 2) { n.thigh_L.rotation.z += 0.35 * e; n.shin_R.rotation.x += 0.5 * e; n.head.rotation.y = 0.9 * e * side; }
     n.rifle.position.x -= 0.12 * e;
     n.rifle.quaternion.multiply(qa.setFromAxisAngle(FWD, 1.3 * e * side));
     return;
   }
-  const R = RAG[kind] || RAG[0], L = (cur, to) => cur + (to - cur) * e;
+  const set = RAG[kind] || RAG[0], R = set[variant % set.length], L = (cur, to) => cur + (to - cur) * e;
   const buckle = kind === 2 ? 0 : Math.sin(Math.PI * Math.min(1, k * 1.3));      // knæene giver efter i faldets første del
   n.thigh_L.rotation.set(L(n.thigh_L.rotation.x, R.tl[0]) - 0.45 * buckle, 0, L(n.thigh_L.rotation.z, R.tl[1]));
   n.thigh_R.rotation.set(L(n.thigh_R.rotation.x, R.tr[0]) - 0.3 * buckle, 0, L(n.thigh_R.rotation.z, R.tr[1]));

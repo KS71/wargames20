@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import { rng, clamp, lerp, smoothstep, initMap } from './util.js';
 import { createWorld } from './world.js';
 import { buildNav } from './nav.js';
-import { createUnits, STANCES, ROLES, MORTAR, GRENADE, SMOKESCREEN } from './units.js';
+import { createUnits, STANCES, ROLES, MORTAR, GRENADE, SMOKESCREEN, AT } from './units.js';
+import { APC } from './vehicles.js';
+import { createSound } from './sound.js';
 import { createPost } from './post.js';
 import { loadSoldier } from './soldier.js';
 import { wind } from './scenery.js';
@@ -137,7 +139,9 @@ const resumed = same && army.load(saved.battle);
   try { if (localStorage.getItem('wg-help') === '0') help.classList.add('closed'); } catch {}
   $('helpToggle').addEventListener('click', () => { const c = help.classList.toggle('closed'); try { localStorage.setItem('wg-help', c ? '0' : '1'); } catch {} });
 }
-const players = army.units.filter((u) => u.team === 'player');
+// dine soldater og dine vogne; begge kan vælges og få ordrer
+const players = [...army.units.filter((u) => u.team === 'player'), ...army.vehicles.filter((v) => v.team === 'player')];
+const ownVehicles = players.filter((u) => u.isVehicle);
 
 // ---------- Efterbehandling ----------
 // Kan slås fra med knappen "Effekter" (eller ?fx=0), hvis maskinen ikke kan følge med
@@ -155,6 +159,11 @@ army.onBlast = (x, z, power) => {
   post.flash(k * 0.3);
 };
 const stats = { buildings: world.buildings.length, ...nav.stats() };
+
+// ---------- Lyd ----------
+// Mens slaget spoles frem (efter en pause i en skjult fane), er der stille
+const sound = createSound();
+army.onSound = (kind, x, z, vol) => { if (owed < 1.5 && !paused) sound.play(kind, x, z, vol); };
 
 // ---------- Kamera ----------
 const cam = {
@@ -210,6 +219,16 @@ function groundAt(px, py) {
   const p = new THREE.Vector3();
   return ray.ray.intersectPlane(plane, p) ? p : null;
 }
+// hvor stor en vogn er på skærmen (pixels fra midten), og hvilken af dine vogne musen peger på
+function vehicleRadius(v) { return clamp((3.6 * window.innerHeight) / (0.536 * camera.position.distanceTo(tmp.set(v.x, 1.2, v.z))), 24, 240); }
+function vehicleAt(px, py) {
+  for (const v of ownVehicles) {
+    if (!v.alive) continue;
+    const r = vehicleRadius(v), [sx, sy, ok] = screenOf(v);
+    if (ok && Math.hypot(sx - px, sy - py) < r) return v;
+  }
+  return null;
+}
 function screenOf(u) {
   tmp.set(u.x, 1.2, u.z).project(camera);
   return [(tmp.x + 1) * 0.5 * window.innerWidth, (1 - tmp.y) * 0.5 * window.innerHeight, tmp.z < 1];
@@ -221,7 +240,9 @@ const selected = () => players.filter((u) => u.selected);
 const stanceBtns = [...document.querySelectorAll('#stance button')].slice(0, 3);
 function setStance(i) { army.setStance(selected(), i); refreshInfo(); }
 stanceBtns.forEach((b, i) => b.addEventListener('click', () => setStance(i)));
-const holdBtn = document.getElementById('hold');
+const holdBtn = document.getElementById('hold'), unloadBtn = document.getElementById('unload');
+function unload() { const n = army.unload(selected().filter((u) => u.isVehicle)); refreshInfo(); if (n) { infoEl.textContent = `${n} soldater er steget ud`; setTimeout(() => { if (!aimMode) refreshInfo(); }, 2500); } }
+unloadBtn.addEventListener('click', unload);
 function toggleHold() { const sel = selected(); army.setHold(sel, !(sel.length && sel.every((u) => u.hold))); refreshInfo(); }
 holdBtn.addEventListener('click', toggleHold);
 // Sigte: morter (G), håndgranat (T) eller røg (R). Knappen slår sigtet til; næste venstreklik på kortet er målet
@@ -261,7 +282,7 @@ function fireMortars(p, keep) {
   setTimeout(() => { if (!aimMode) refreshInfo(); }, 3000);
 }
 function refreshInfo() {
-  const n = selected().length, alive = players.filter((u) => u.alive).length;
+  const n = selected().length, alive = players.filter((u) => u.alive && !u.isVehicle).length;
   const sel = selected();
   const same = n && sel.every((u) => u.stance === sel[0].stance) ? ` (${STANCES[sel[0].stance]})` : '';
   const roles = Object.keys(ROLES).map((r) => [sel.filter((u) => u.role === r).length, ROLES[r].name]).filter(([c]) => c).map(([c, name]) => `${c} ${name}`).join(', ');
@@ -276,8 +297,12 @@ function refreshInfo() {
     aimBtns[k].classList.toggle('none', !c);
     aimBtns[k].querySelector('.cnt').textContent = c || '';
   }
+  const rockets = sel.reduce((a, u) => a + (u.alive ? u.at : 0), 0);
+  const aboard = sel.reduce((a, u) => a + (u.isVehicle && u.alive ? u.riders.length : 0), 0), wagons = sel.filter((u) => u.isVehicle && u.alive).length;
+  unloadBtn.classList.toggle('none', !aboard);
+  unloadBtn.querySelector('.cnt').textContent = aboard || '';
   if (aimMode && !sel.some(canAim[aimMode])) return setAim(null);
-  if (!aimMode) infoEl.textContent = n ? `${roles}${same}${allHold ? ' · holder ilden' : ''}${pinned ? ` · ${pinned} nedkæmpet` : ''}${fled ? ` · ${fled} på flugt` : ''}${housed ? ` · ${housed} i hus` : ''}${tubes.length ? ` · ${shells} granater` : ''} – højreklik for at flytte` : `${alive} soldater – klik på en soldat, eller hold Shift og træk en ramme`;
+  if (!aimMode) infoEl.textContent = n ? `${roles}${same}${allHold ? ' · holder ilden' : ''}${pinned ? ` · ${pinned} nedkæmpet` : ''}${fled ? ` · ${fled} på flugt` : ''}${housed ? ` · ${housed} i hus` : ''}${tubes.length ? ` · ${shells} granater` : ''}${rockets ? ` · ${rockets} panserværnsraketter` : ''}${wagons ? ` · ${aboard} af ${wagons * APC.seats} pladser i brug` : ''} – højreklik for at flytte` : `${alive} soldater – klik på en soldat, eller hold Shift og træk en ramme`;
   holdBtn.classList.toggle('on', allHold);
   stanceBtns.forEach((b, i) => b.classList.toggle('on', n > 0 && sel.every((u) => u.stance === i)));
   refreshGroups();
@@ -290,7 +315,7 @@ function selectOnly(list, additive) {
 
 // ---------- Grupper på tasterne 1-9 ----------
 const groupsEl = document.getElementById('groups'), composeEl = document.getElementById('compose');
-const SHORT = { rifle: 'R', mg: 'M', sniper: 'F', mortar: 'Mo' };
+const SHORT = { rifle: 'R', mg: 'M', sniper: 'F', mortar: 'Mo', apc: 'PMV' };
 const members = (n) => players.filter((u) => u.alive && u.group === n);
 let groupsKey = '';
 function refreshGroups() {
@@ -431,13 +456,13 @@ canvas.addEventListener('pointerup', (e) => {
     else if (left.drag && !left.box) { /* kortet er flyttet; valget af soldater er uændret */ }
     else if (left.drag) {
       const x0 = Math.min(left.x, e.clientX), x1 = Math.max(left.x, e.clientX), y0 = Math.min(left.y, e.clientY), y1 = Math.max(left.y, e.clientY);
-      selectOnly(players.filter((u) => { if (!u.alive) return false; const [sx, sy, ok] = screenOf(u); return ok && sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1; }), e.ctrlKey);
+      selectOnly(players.filter((u) => { if (!u.alive || u.riding) return false; const [sx, sy, ok] = screenOf(u); return ok && sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1; }), e.ctrlKey);
     } else {
-      let best = null, bd = 26;
+      let best = null, bd = 1;
       for (const u of players) {
-        if (!u.alive) continue;
+        if (!u.alive || u.riding) continue;
         const [sx, sy] = screenOf(u);
-        const d = Math.hypot(sx - e.clientX, sy - e.clientY);
+        const d = Math.hypot(sx - e.clientX, sy - e.clientY) / (u.isVehicle ? vehicleRadius(u) : 26);      // en vogn er større at ramme
         if (d < bd) { bd = d; best = u; }
       }
       selectOnly(best ? [best] : [], e.shiftKey);
@@ -449,6 +474,15 @@ canvas.addEventListener('pointerup', (e) => {
     else if (!right.drag) {
       const p = groundAt(e.clientX, e.clientY);
       const sel = selected();
+      // højreklik på en af dine vogne: de valgte soldater stiger ind
+      const wagon = sel.some((u) => !u.isVehicle) ? vehicleAt(e.clientX, e.clientY) : null;
+      if (wagon) {
+        const r = army.board(sel, wagon);
+        infoEl.textContent = r.sent ? `${r.sent} soldater stiger ind${r.left ? ` – ${r.left} er der ikke plads til (${APC.seats} pladser)` : ''}` : `Vognen er fuld (${APC.seats} pladser)`;
+        setTimeout(() => { if (!aimMode) refreshInfo(); }, 3000);
+        right = null;
+        return;
+      }
       // højreklik på et hus med vinduer: soldaterne går ind og tager plads ved vinduerne
       const hit = p && sel.length && !e.shiftKey ? army.pickBuilding(ray.ray.origin, ray.ray.direction) : null;
       if (hit) {
@@ -480,6 +514,8 @@ window.addEventListener('keydown', (e) => {
   const st = { KeyZ: 0, KeyX: 1, KeyC: 2 }[e.code];
   if (st !== undefined && !e.ctrlKey) setStance(st);
   if (e.code === 'KeyH') toggleHold();
+  if (e.code === 'KeyU') unload();
+  if (e.code === 'KeyM') toggleSound();
   if (e.code === 'KeyP') togglePause();
   if (e.code === 'KeyF') { const p = groundAt(mouse.x, mouse.y); if (p) army.face(selected(), p.x, p.z); }
   // grupper: tal vælger (to tryk hopper derhen), Alt+tal laver gruppen af de valgte, Shift+tal lægger de valgte til
@@ -506,6 +542,20 @@ window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
 });
+const sndBtn = document.getElementById('snd');
+function toggleSound() { setTog(sndBtn, sound.toggle() ? 'til' : 'fra', sound.on); }
+sndBtn.addEventListener('click', toggleSound);
+setTog(sndBtn, sound.on ? 'til' : 'fra', sound.on);
+// ---------- Tabstal øverst ----------
+const scoreEl = document.getElementById('score');
+let scoreKey = '';
+function refreshScore() {
+  const t = army.tally(), key = JSON.stringify(t);
+  if (key === scoreKey) return;
+  scoreKey = key;
+  const side = (cls, name, s) => `<span class="${cls}"><em>${name}</em><b>${s.alive}</b> tilbage<i>${s.dead} faldne</i>${s.apc + s.apcLost ? `<u>PMV ${s.apc}/${s.apc + s.apcLost}</u>` : ''}</span>`;
+  scoreEl.innerHTML = side('own', 'Dine', t.player) + side('foe', 'Fjenden', t.enemy);
+}
 const fxBtn = document.getElementById('fx');
 const showFx = () => { setTog(fxBtn, fxOn ? 'til' : 'fra', fxOn); document.getElementById('vignette').style.display = fxOn ? 'none' : ''; };
 fxBtn.addEventListener('click', () => { fxOn = !fxOn; try { localStorage.setItem('wg-fx', fxOn ? '1' : '0'); } catch {} showFx(); });
@@ -598,7 +648,7 @@ function simulate(budgetMs) {
 }
 const catchEl = document.createElement('div');
 catchEl.className = 'panel';
-catchEl.style.cssText = 'top:56px;left:50%;transform:translateX(-50%);display:none;font-size:14px;white-space:nowrap';
+catchEl.style.cssText = 'top:98px;left:50%;transform:translateX(-50%);display:none;font-size:14px;white-space:nowrap';
 document.body.appendChild(catchEl);
 const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 // mens fanen er skjult, kører slaget videre i baggrunden (browseren vækker siden ca. én gang i sekundet)
@@ -640,14 +690,26 @@ function frame(now) {
   catchEl.style.display = owed > 2 ? '' : 'none';
   if (owed > 2) catchEl.textContent = `Spoler frem til nu … ${mmss(owed)} spilletid tilbage`;
   infoTimer -= dt;
-  if (infoTimer <= 0) { infoTimer = 0.5; refreshInfo(); }
+  if (infoTimer <= 0) { infoTimer = 0.5; refreshInfo(); refreshScore(); }
+  // lyd: øret sidder i kameraet; motorlyd fra den nærmeste kørende vogn, man kan se, og knitren fra nærmeste brand
+  sound.listen(camera.position.x, camera.position.y, camera.position.z, (x, z) => tmp.set(x, 1, z).project(camera).x);
+  {
+    let eng = null, bd = Infinity;
+    if (!paused) for (const v of army.vehicles) {
+      if (!v.alive || !v.g.visible || v.speed < 0.3) continue;
+      const d = Math.hypot(v.x - cam.x, v.z - cam.z);
+      if (d < bd) { bd = d; eng = { x: v.x, z: v.z, speed: v.speed / APC.speed }; }
+    }
+    sound.ambient(eng, paused ? null : army.nearestFire());
+  }
   wind.value = now / 1000;
   renderer.info.reset();      // tælles pr. billede, også når billedet tegnes i flere trin
-  if (fxOn) post.render(dt, now / 1000, cam.dist, army.heat()); else renderer.render(scene, camera);
+  if (fxOn) post.render(dt, now / 1000, cam.dist); else renderer.render(scene, camera);
   requestAnimationFrame(frame);
 }
 placeCamera();
 refreshInfo();
+refreshScore();
 for (let i = 0; i < 12 && updateWorld(120) > 0; i++);   // byg fliserne omkring startstedet før første billede
 loadSoldier()
   .then((makeRig) => army.setModel(makeRig))
@@ -675,6 +737,7 @@ if (params.has('moede')) setTimeout(() => {
   const d = +params.get('moede') || 60, foes = army.units.filter((u) => u.team === 'enemy');
   const mx = +params.get('mx') || 0;
   foes.forEach((u, i) => { [u.x, u.z] = nav.nearestFree(army.start[0] + mx + ((i % 12) - 6) * 5 + (i * 7 % 5), army.start[1] + d + Math.floor(i / 12) * 6); u.face = u.faceTo = u.baseFace = Math.atan2(-mx, -d); });
+  army.vehicles.filter((v) => v.team === 'enemy').forEach((v, i) => { [v.x, v.z] = nav.nearestFree(army.start[0] + mx + (i - 1.5) * 14, army.start[1] + d - 8); v.face = v.ta = Math.atan2(-mx, -d); v.path = null; });
 }, 200);
 // afprøvning: ?swap=1 lader to halvdele af styrken bytte plads tværs gennem hinanden
 if (params.has('swap')) setTimeout(() => {
@@ -683,6 +746,29 @@ if (params.has('swap')) setTimeout(() => {
   const ca = c(A), cb = c(B), d = +params.get('swap');
   army.order(A, cb[0] + d, cb[1]); army.order(B, ca[0] - d, ca[1]);
 }, 300);
+// afprøvning: ?pmv=1 lader de nærmeste soldater stige ind i den første vogn; ?pmv=2 kører den i stedet km meter frem
+if (params.has('pmv')) setTimeout(() => {
+  const v = ownVehicles[0], near = players.filter((u) => !u.isVehicle).sort((a, b) => Math.hypot(a.x - v.x, a.z - v.z) - Math.hypot(b.x - v.x, b.z - v.z)).slice(0, 10);
+  const km = +params.get('km') || 150;
+  if (+params.get('pmv') > 1) document.title = 'pmv drive ' + army.order([v], v.x + Math.sin(v.face) * km, v.z + Math.cos(v.face) * km) + ' path ' + (v.path ? v.path.length : null);
+  else document.title = 'pmv ' + JSON.stringify(army.board(near, v));
+  if (!params.has('x')) { cam.x = v.x; cam.z = v.z; }
+}, 300);
+// afprøvning: ?gade=90 stiller fjendens vogne (og en gruppe soldater) på vejen så mange meter fra din første vogn
+if (params.has('gade')) setTimeout(() => {
+  const v = ownVehicles[0], d = +params.get('gade') || 90;
+  const path = nav.findPath(v.x, v.z, v.x + Math.sin(v.face) * 400, v.z + Math.cos(v.face) * 400, { road: true }) || [];
+  const pts = [];
+  let px = v.x, pz = v.z, run = 0;
+  for (const [x, z] of path) { const l = Math.hypot(x - px, z - pz); for (let t = 4; t < l; t += 4) pts.push([px + (x - px) * t / l, pz + (z - pz) * t / l, run + t]); run += l; px = x; pz = z; }
+  const at = (m) => pts.find((p) => p[2] >= m) || pts[pts.length - 1];
+  army.vehicles.filter((w) => w.team === 'enemy').forEach((w, i) => { const p = at(d + i * 14); w.x = p[0]; w.z = p[1]; w.face = w.ta = Math.atan2(v.x - p[0], v.z - p[1]); w.path = null; w.squad = -2; w.think = 1e9; });
+  army.units.filter((u) => u.team === 'enemy').slice(0, 12).forEach((u, i) => { const p = at(d + 8 + i * 2); [u.x, u.z] = nav.nearestFree(p[0] + (i % 3 - 1) * 2.5, p[1] + (i % 2) * 2); });
+  if (!params.has('x')) { cam.x = (v.x + at(d)[0]) / 2; cam.z = (v.z + at(d)[1]) / 2; }
+  document.title = 'gade ' + pts.length;
+}, 250);
+// afprøvning: ?lydtest=1 starter lyden uden et klik (kræver --autoplay-policy=no-user-gesture-required)
+if (params.has('lydtest')) setTimeout(() => window.dispatchEvent(new Event('pointerdown')), 100);
 let testHouse = null;
 if (params.has('house')) {
   // afprøvning: send alle ind i det nærmeste hus med vinduer
@@ -707,6 +793,13 @@ if (params.has('debug')) {
       if (testHouse && i === +params.get('shell')) fireLog = JSON.stringify(army.fireMission(players, testHouse.box.cx, testHouse.box.cz)) + ' housedBefore=' + players.filter((u) => u.in).length;
     }
     const simMs = Math.round(performance.now() - t0);
+    if (params.has('lydtest')) {
+      // afprøvning: spil én af hver lyd ved kameraets midte, så hele lydkæden bliver prøvet
+      sound.listen(camera.position.x, camera.position.y, camera.position.z, () => 0.3);
+      for (const k of ['rifle', 'mg', 'sniper', 'hmg', 'boom', 'frag', 'thump', 'whoosh', 'whistle']) sound.play(k, cam.x, cam.z);
+      sound.ambient({ x: cam.x, z: cam.z, speed: 0.5 }, { x: cam.x, z: cam.z, k: 1 });
+    }
+    if (params.has('keep') && sim) saveGame();      // afprøvning af gem og hent: gem straks efter simuleringen
     const gl = renderer.getContext();
     const ext = gl.getExtension('WEBGL_debug_renderer_info');
     const el = document.createElement('pre');
@@ -715,9 +808,11 @@ if (params.has('debug')) {
       gpu: ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : '?',
       shadowMap: !!sun.shadow.map, mapSize: sun.shadow.map ? [sun.shadow.map.width, sun.shadow.map.height] : null,
       sunPos: sun.position.toArray().map(Math.round), target: sun.target.position.toArray().map(Math.round),
+      tally: army.tally(), score: (refreshScore(), scoreEl.textContent), lyd: sound.stats(), veh: army.vehicles.map((v) => [v.team[0], Math.round(v.x), Math.round(v.z), v.hp, v.riders.length, v.path ? 1 : 0, v.spotted ? 1 : 0].join('/')).join(' '), rockets: army.units.reduce((a, u) => a + u.at, 0),
       ext: shadowExt, calls: renderer.info.render.calls, tris: renderer.info.render.triangles, world: world.stats(), title: document.title,
       moving: players.filter((u) => u.path).length, resumed, saveKB: Math.round((localStorage.getItem(SAVE_KEY) || '').length / 1024), deadP: players.filter((u) => !u.alive).length, posHash: players.reduce((a, u) => a + u.x + u.z, 0).toFixed(1), craters: 0, fireLog, house: testHouse && { fire: !!testHouse.fire, burnt: !!testHouse.burnt, t: testHouse.fire && testHouse.fire.t, char: testHouse.char, ruin: !!testHouse.ruin, refs: testHouse.refs && testHouse.refs.length }, housed: players.filter((u) => u.in).length, shellsLeft: army.units.filter((u) => u.role === 'mortar').reduce((a, u) => a + u.ammo, 0), entering: players.filter((u) => u.enter).length, simMs, foe: (() => { const f = army.units.filter((u) => u.team === 'enemy' && u.alive); return { alive: f.length, z: Math.round(f.reduce((a, u) => a + u.z, 0) / (f.length || 1)), moving: f.filter((u) => u.path).length, fighting: f.filter((u) => u.target).length }; })(), state: army.state, broken: army.units.filter((u) => u.broken).length, shocked: army.units.filter((u) => u.alive && u.shock > 0.3).length, ghosts: army.units.filter((u) => u.ghost && u.ghost.visible).length, alive: army.units.filter((u) => u.alive).length, aliveP: players.filter((u) => u.alive).length, pos: players.map((u) => [Math.round(u.x), Math.round(u.z), u.path ? 1 : 0].join('/')).join(' '), firstPlayer: [players[0].x, players[0].z].map(Math.round), start: army.start,
     });
     document.body.appendChild(el);
+    console.log('DEBUG ' + el.textContent);      // kan læses fra browserens log, også når siden ikke kan gemmes
   }, parseFloat(params.get('debug')) || 1000);
 }
